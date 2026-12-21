@@ -1,0 +1,59 @@
+name: Publish portable EXE
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: droiddeck-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Get the exact public source revision
+        run: |
+          git init -q
+          git config core.autocrlf false
+          git remote add origin "https://github.com/$env:GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin $env:GITHUB_SHA
+          git checkout --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Source revision mismatch' }
+
+      - name: Verify upstream packages, build and test
+        run: |
+          ./build.ps1 -Test
+          ./dependency-sources.ps1
+          Copy-Item build/third-party-sources/DroidDeck-dependency-sources.zip dist/
+          $files = Get-Item dist/DroidDeck.exe, dist/DroidDeck-dependency-sources.zip
+          $files | ForEach-Object {
+            (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant() + '  ' + $_.Name
+          } | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
+
+      - name: Publish version from assembly metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = [version](Get-Item dist/DroidDeck.exe).VersionInfo.FileVersion
+          $tag = 'v' + $version.ToString(3)
+          $notes = @'
+          **Windows x64 便携版**　只需下载下方的 `DroidDeck.exe`，放到可写文件夹后双击。自带 ADB、scrcpy 和二维码组件，首次运行会生成 `DroidDeck.Data`。
+
+          在 Android 11 或更高版本手机上开启「开发者选项 → 无线调试」，用「使用二维码配对设备」扫描电脑二维码。也支持六位配对码和手动连接。
+
+          点击「游戏」启用 WASD 移动与空格跳跃。进入「键位」可调整按键、切换或新建方案。多点映射需要手机支持 uinput。
+
+          [使用说明](https://github.com/nihaoarc/DroidDeck#readme) · [第三方声明](https://github.com/nihaoarc/DroidDeck/blob/main/THIRD-PARTY.md)
+
+          `DroidDeck-dependency-sources.zip` 是第三方组件源码，运行时无需下载。程序未签名，可对照 `SHA256SUMS.txt` 验证。
+          '@
+          $notes | Set-Content -LiteralPath build/release.md -Encoding utf8
+          gh release create $tag dist/DroidDeck.exe dist/SHA256SUMS.txt dist/DroidDeck-dependency-sources.zip --target $env:GITHUB_SHA --title "DroidDeck $tag · 安卓无线投屏与键鼠反控便携版" --notes-file build/release.md
