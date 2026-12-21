@@ -1,0 +1,10 @@
+/build/
+/dist/
+DroidDeck.Data/
+*.user
+*.suo
+*.pdb
+*.bak
+*.tmp
+*.log
+.vs/
