@@ -118,6 +118,38 @@ public sealed class ConnectWindow : Window
 
     private Button Back() { return View.ActionButton("返回", delegate { ShowPage(Page.Nearby); }); }
 
+    private Button VideoOptions()
+    {
+        var settings = VideoSettings.Load(Program.Root);
+        var summary = View.Label(settings.Summary, 13, "#BCD7F9");
+        var button = View.ActionButton("画质与帧率", delegate {
+            // Do not let an in-flight discovery close the owner behind the dialog.
+            revision++;
+            timer.Stop();
+            try
+            {
+                var dialog = new VideoWindow(settings, false) { Owner = this };
+                dialog.ShowDialog();
+                if (dialog.Saved != null)
+                {
+                    settings = dialog.Saved;
+                    summary.Text = settings.Summary;
+                }
+            }
+            finally { if (!closed && IsLoaded) { timer.Start(); Search(); } }
+        });
+        button.Margin = new Thickness(0, 14, 0, 0);
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(View.Label("画质与帧率", 13, "#FFFFFF", true));
+        summary.Margin = new Thickness(13, 0, 9, 0);
+        row.Children.Add(summary);
+        row.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M1,1 L5,5 L1,9"),
+            Stroke = summary.Foreground, StrokeThickness = 1.5, VerticalAlignment = VerticalAlignment.Center });
+        button.Content = row;
+        button.SetBinding(AutomationProperties.HelpTextProperty, new System.Windows.Data.Binding("Text") { Source = summary });
+        return button;
+    }
+
     private void ShowPage(Page next, string endpoint = null)
     {
         revision++;
@@ -136,6 +168,7 @@ public sealed class ConnectWindow : Window
         {
             if (!String.IsNullOrWhiteSpace(reason)) body.Children.Add(Text(reason, 13, "#FFC097", 6));
             body.Children.Add(Text("手机和电脑接入同一局域网，在手机「开发者选项」里打开「无线调试」。", 14, "#D4DBE6", 9));
+            body.Children.Add(VideoOptions());
             status.Text = WaitingForOriginal ? "正在查找原手机，找到后会自动重连一次。" : "正在查找已授权的手机…";
             body.Children.Add(status);
             body.Children.Add(devices);

@@ -43,6 +43,9 @@ internal static class ViewerLayoutTests
         try
         {
             var handle = new WindowInteropHelper(window).EnsureHandle();
+            window.Title = Program.Title;
+            Require(Native.ViewerWindow(System.Diagnostics.Process.GetCurrentProcess().Id) == IntPtr.Zero,
+                "a hidden window must not be used as the viewer");
             var before = Client(handle);
             int dpi = (int)Native.GetDpiForWindow(handle);
             var work = new Rectangle(before.X - 100, before.Y - 60, before.Width + 200, before.Height + 60);

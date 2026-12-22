@@ -20,7 +20,7 @@ using System.Windows.Controls.Primitives;
 
 [assembly:AssemblyTitle("DroidDeck")]
 [assembly:AssemblyProduct("DroidDeck")]
-[assembly:AssemblyVersion("1.0.1.0")]
+[assembly:AssemblyVersion("1.1.0.0")]
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int left,top,right,bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
@@ -38,6 +38,17 @@ static class Native {
  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string name,string title);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string name,string title);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
+ internal static IntPtr ViewerWindow(int processId) {
+   // Windows may expose an input indicator as the process's MainWindowHandle.
+   IntPtr window=IntPtr.Zero;
+   while((window=FindWindowEx(IntPtr.Zero,window,null,Program.Title))!=IntPtr.Zero) {
+     uint id;
+     if(GetWindowThreadProcessId(window,out id)!=0 && id==processId && IsWindowVisible(window))return window;
+   }
+   return IntPtr.Zero;
+ }
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int msg,IntPtr wp, IntPtr lp);
  public static void Restore(IntPtr h) {
    if(h==IntPtr.Zero)return;
@@ -86,7 +97,7 @@ static class Program
         Revision = Interlocked.Increment(ref revision);
     }
 
-    private static Process StartPhone(bool multi)
+    internal static ProcessStartInfo ViewerStartInfo(bool multi, VideoSettings settings)
     {
         var si = new ProcessStartInfo(Path.Combine(Bin, "scrcpy.exe")) {
             WorkingDirectory = Bin, UseShellExecute = false, CreateNoWindow = true,
@@ -99,9 +110,14 @@ static class Program
         bool land = DeviceScreen.Landscape(Rotation);
         int length = Math.Min(land ? 1400 : 1040, Math.Max(300, (int)((land ? work.Width : work.Height) * .80)));
         si.Arguments = "-s " + Target + (multi ? " --mouse=disabled --keyboard=uhid" : "") +
-            " --max-size=1920 --max-fps=60 --no-clipboard-autosync --window-title=\"" + Title + "\"" +
+            " " + settings.Arguments + " --no-clipboard-autosync --window-title=\"" + Title + "\"" +
             (land ? " --window-width=" : " --window-height=") + length;
-        var p = new Process { StartInfo = si };
+        return si;
+    }
+
+    private static Process StartPhone(bool multi, VideoSettings settings)
+    {
+        var p = new Process { StartInfo = ViewerStartInfo(multi, settings) };
         p.OutputDataReceived += ReadLog;
         p.ErrorDataReceived += ReadLog;
         p.Start();
@@ -117,31 +133,31 @@ static class Program
         using (var bridge = new TouchBridge(Target))
         {
             Thread.Sleep(620);
-            bool multi = bridge.Alive;
-            using (var p = StartPhone(multi))
+            bool multi = bridge.Alive, resumeGame = false;
+            // A settings change restarts just the viewer, preserving the selected
+            // transport, touch device and the current session's retry budget.
+            var settings = VideoSettings.Load(Root);
+            while (true)
+            using (var p = StartPhone(multi, settings))
             {
                 IntPtr handle = IntPtr.Zero;
                 for (int i = 0; i < 140 && !p.HasExited; i++)
                 {
                     Thread.Sleep(95);
-                    p.Refresh();
-                    if (p.MainWindowHandle != IntPtr.Zero && Native.IsWindowVisible(p.MainWindowHandle))
-                    {
-                        handle = p.MainWindowHandle;
-                        break;
-                    }
+                    handle = Native.ViewerWindow(p.Id);
+                    if (handle != IntPtr.Zero) break;
                 }
                 if (handle == IntPtr.Zero || p.HasExited)
                 {
-                    if (!p.HasExited) p.CloseMainWindow();
-                    return "暂时无法打开手机画面，请检查无线调试。";
+                    if (!p.HasExited) StopViewer(p);
+                    return "暂时无法打开手机画面。请检查无线调试，或调低画质和帧率后重试。";
                 }
-                var overlay = new ScreenLayer(handle, multi ? bridge : null);
+                var overlay = new ScreenLayer(handle, multi ? bridge : null, settings);
                 var frame = new DispatcherFrame();
                 overlay.Closed += delegate { frame.Continue = false; };
                 try
                 {
-                    overlay.Begin();
+                    overlay.Begin(resumeGame);
                     Dispatcher.PushFrame(frame);
                 }
                 finally
@@ -149,20 +165,34 @@ static class Program
                     if (!p.HasExited && Native.IsWindow(handle))
                         Native.PostMessage(handle, 16, IntPtr.Zero, IntPtr.Zero);
                 }
-                if (p.WaitForExit(1800) && p.ExitCode == 2)
+                if (!p.WaitForExit(1800)) StopViewer(p);
+                if (p.ExitCode == 2)
                 {
                     interrupted = true;
                     return "连接已断开。";
                 }
-                if (!p.HasExited) p.CloseMainWindow();
-                if (overlay.Failed)
+                if (overlay.Failed || (overlay.RestartWith != null && multi && !bridge.Alive))
                 {
                     interrupted = true;
                     return "触控连接中断。";
                 }
+                if (overlay.RestartWith == null) return "";
+                p.WaitForExit(); // Drain this viewer's async texture messages before the next one.
+                settings = overlay.RestartWith;
+                resumeGame = overlay.ResumeGame;
             }
         }
-        return "";
+    }
+
+    private static void StopViewer(Process p)
+    {
+        // Disposing Process alone can leave a late window attached to the old session.
+        try
+        {
+            if (!p.HasExited && (!p.CloseMainWindow() || !p.WaitForExit(600))) p.Kill();
+        }
+        catch (InvalidOperationException) { if (!p.HasExited) throw; }
+        if (!p.WaitForExit(1000)) throw new InvalidOperationException("投屏尚未退出，无法重新启动。");
     }
 
     // Permit a single automatic attempt per user selection, only for an
@@ -170,6 +200,14 @@ static class Program
     internal static string RetryTarget(string serial, bool interrupted, bool autoRetried)
     {
         return interrupted && !autoRetried && PhoneLink.IsMdnsId(serial) ? serial : null;
+    }
+
+    internal static string InitialTarget(List<PhoneLink.Device> online, out string message)
+    {
+        // Keep the first scan's ambiguity even if a phone disappears before
+        // the connection dialog performs its first asynchronous scan.
+        message = online.Count > 1 ? "启动时发现多台手机，请手动选择。" : "";
+        return online.Count == 1 ? online[0].Serial : null;
     }
 
     private static int Check(bool probe)
@@ -214,8 +252,8 @@ static class Program
                 Root = Portable.DataPath();
                 Portable.Install(Root);
                 if (check) return Check(args[0] == "--probe");
-                Target = PhoneLink.Find();
-                string message = "", retrySerial = null;
+                string message, retrySerial = null;
+                Target = InitialTarget(PhoneLink.Online(), out message);
                 bool autoRetried = false;
                 while (true)
                 {

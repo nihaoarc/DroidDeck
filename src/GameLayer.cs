@@ -2,7 +2,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Interop;
@@ -17,12 +16,11 @@ public sealed partial class ScreenLayer {
     int gameRotation=-1;
     int lastVideo=-1;
     KeyEditor editor;
-    Button gameButton,editButton;
     int dragging=-2;
     double offX,offY;
     int Angle {get{return DeviceScreen.ResolveRotation(Program.Rotation,Program.Video);}}
     bool Landscape {get{return DeviceScreen.Landscape(Angle);}}
-    bool Playing {get{return touch!=null&&inGame&&editor==null;}}
+    bool Playing {get{return touch!=null&&inGame&&editor==null&&toolDialog==null&&!toolMenu.IsOpen;}}
     internal static readonly string WindowName="DroidDeck 导航";
     void SetupGame(UniformGrid strip){
         Focusable=true;
@@ -34,47 +32,19 @@ public sealed partial class ScreenLayer {
         layoutArea.MouseMove+=OnDrag;
         layoutArea.MouseLeftButtonUp+=FinishDrag;
         layoutArea.LostMouseCapture+=delegate{dragging=-2;};
-        bar.Child=null;
-        var tools=new Grid{Margin=new Thickness(4,0,6,0),MaxWidth=660};
-        tools.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(3.6,GridUnitType.Star)});
-        tools.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1.2,GridUnitType.Star),MaxWidth=85});
-        tools.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star),MaxWidth=72});
-        tools.Children.Add(strip);strip.Margin=new Thickness(0,2,4,3);
-        gameButton=View.ActionButton("游戏",delegate{Toggle(!inGame);});
-        editButton=View.ActionButton("键位",OpenEditor);
-        foreach(Button b in new[]{gameButton,editButton}){
-            b.Height=34;b.FontFamily=new FontFamily("Microsoft YaHei UI");
-            b.Focusable=false;b.Margin=new Thickness(2,0,2,0);
-            b.VerticalAlignment=VerticalAlignment.Center;
-            Grid.SetColumn(b,b==gameButton?1:2);tools.Children.Add(b);
-        }
-        bar.Child=tools;
-        UpdateButtons();
+        SetupTools(strip);
         PreviewKeyDown+=delegate(object sender,KeyEventArgs e){DispatchKey(e,true);};
         PreviewKeyUp+=delegate(object sender,KeyEventArgs e){DispatchKey(e,false);};
         Deactivated+=delegate{CancelInput();};
+        // A modal WPF child needs to exit its own dispatcher frame before
+        // native teardown of the owner, including a lost touch connection.
+        Closing+=delegate{if(toolDialog!=null&&toolDialog.IsVisible)toolDialog.Close();};
         Closed+=delegate{
+            closed=true;
+            toolMenu.IsOpen=false;
             if(editor!=null)editor.Close();
             CancelInput();
         };
-    }
-    void UpdateButtons(){
-        if(touch==null){
-            foreach(Button button in new[]{gameButton,editButton}){
-                button.IsEnabled=false;
-                ToolTipService.SetShowOnDisabled(button,true);
-                button.ToolTip="当前使用基础反控，手机未启用多点触控通道。";
-                AutomationProperties.SetHelpText(button,(string)button.ToolTip);
-            }
-            return;
-        }
-        gameButton.Content=inGame?"游戏中":"游戏";
-        gameButton.Background=View.Ink(inGame?"#096BCD":"#33353B");
-        gameButton.ToolTip=inGame?"退出游戏模式，恢复普通键盘输入 (Esc)":"启用游戏键位";
-        AutomationProperties.SetName(gameButton,inGame?"游戏中":"游戏");
-        gameButton.IsEnabled=editor==null;
-        editButton.ToolTip="切换游戏方案或调整键位  ·  "+GameProfiles.CurrentName;
-        editButton.Background=View.Ink(editor!=null?"#096BCD":"#33353B");
     }
     void DispatchKey(KeyEventArgs e,bool pressed){
         if(!Playing||closed||gameKeys==null)return;
@@ -157,7 +127,8 @@ public sealed partial class ScreenLayer {
         double left=x0+cw+16*dpi;
         if(left+ed.Width*dpi>area.Right)left=x0-(ed.Width+16)*dpi;
         ed.Left=Math.Max(area.Left+4,left)/dpi;
-        ed.Top=Math.Max(area.Top+4,Math.Min(y0,area.Bottom-640*dpi))/dpi;
+        ed.MaxHeight=Math.Min(740,Math.Max(1,area.Height/dpi-18));
+        ed.Top=Math.Max(area.Top/dpi+9,Math.Min(y0/dpi,area.Bottom/dpi-ed.MaxHeight-9));
         new WindowInteropHelper(ed).Owner=owner;
         ed.Closed+=delegate{
             editor=null;ed.RenderMap=null;

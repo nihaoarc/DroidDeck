@@ -38,7 +38,14 @@ internal static class ReconnectTests
 
     internal static void Run()
     {
-        var window = new ConnectWindow("");
+        string message;
+        Check(Program.InitialTarget(Online(Original), out message) == Original, "immediate launch with one device");
+        Check(Program.InitialTarget(Online(Original, Other), out message) == null, "multiple devices at launch");
+        var window = new ConnectWindow(message);
+        Check(window.TryAutoSelect(Online(Other)) == null, "no silent switch after the first scan");
+        window.Close();
+        Check(Program.InitialTarget(Online(), out message) == null, "empty startup");
+        window = new ConnectWindow(message);
         Check(window.TryAutoSelect(Online()) == null, "wait when empty");
         Check(window.TryAutoSelect(Online(Original)) == Original && !window.AutoRetried,
             "single phone on initial launch");

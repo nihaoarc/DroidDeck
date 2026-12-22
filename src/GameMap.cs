@@ -16,7 +16,8 @@ public sealed class GameBind
 
 public sealed class GameMap
 {
-    public double X, Y, Radius;
+    // Missing XML coordinates must not turn into a valid zero after FitStick.
+    public double X = Double.NaN, Y = Double.NaN, Radius;
     public int[] Keys = new int[4];
     public List<GameBind> Actions = new List<GameBind>();
 

@@ -78,5 +78,15 @@ internal static class PresetTests
         preset.Save(true);
         Check(File.ReadAllText(path + ".bak") == oldXml && GameProfiles.Same(GameMap.Load(true), preset),
             "repair preserves valid backup");
+        foreach (string axis in new[] { "X", "Y" })
+        {
+            var doc = new System.Xml.XmlDocument();
+            doc.Load(path);
+            doc.DocumentElement.RemoveChild(doc.DocumentElement[axis]);
+            doc.Save(path);
+            Check(GameProfiles.Same(GameMap.Load(true), custom), "missing stick " + axis + " recovers previous layout");
+            preset.Save(true);
+            Check(File.ReadAllText(path + ".bak") == oldXml, "missing " + axis + " never overwrites a valid backup");
+        }
     }
 }

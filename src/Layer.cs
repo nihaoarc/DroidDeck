@@ -31,7 +31,9 @@ public sealed partial class ScreenLayer:Window {
  double wheelX,wheelY,wheelTo;
  long lastMove,nextOrientationRead,nextPlacementCheck;
  public bool Failed;
- public ScreenLayer(IntPtr ownerWindow,TouchBridge bridge) {
+ public ScreenLayer(IntPtr ownerWindow,TouchBridge bridge):this(ownerWindow,bridge,VideoSettings.Default){}
+ internal ScreenLayer(IntPtr ownerWindow,TouchBridge bridge,VideoSettings settings) {
+  videoSettings=settings;
   owner=ownerWindow;touch=bridge;WindowStyle=WindowStyle.None;AllowsTransparency=true;
   Background=Brushes.Transparent;ShowInTaskbar=false;ShowActivated=false;ResizeMode=ResizeMode.NoResize;
   Title=WindowName;WindowStartupLocation=WindowStartupLocation.Manual;
@@ -84,9 +86,12 @@ public sealed partial class ScreenLayer:Window {
    <Trigger Property='IsPressed' Value='True'><Setter TargetName='bg' Property='Background' Value='#326FC9'/></Trigger></ControlTemplate.Triggers></ControlTemplate>");
   b.Click+=delegate{Navigate(action);};return b;
  }
- public void Begin(){
+ public void Begin(bool resumeGame=false){
   new WindowInteropHelper(this).Owner=owner;
-  Show();Follow();sync.Start();
+  Show();Follow();
+  if(closed)return;
+  sync.Start();
+  if(resumeGame)Toggle(true);
  }
  async void UpdateOrientation(){
   if(checking)return;
@@ -106,7 +111,7 @@ public sealed partial class ScreenLayer:Window {
   if(!Native.IsWindow(owner)){Close();return;}
   if(touch!=null&&!touch.Alive){Failed=true;Close();return;}
   if(Native.IsIconic(owner)||!Native.IsWindowVisible(owner)){
-   if(IsVisible){CancelInput();Hide();}return;
+   if(IsVisible){toolMenu.IsOpen=false;CancelInput();Hide();}return;
   }
   if(!IsVisible){Show();cw=0;}
   Native.R r;var p=new Native.P();

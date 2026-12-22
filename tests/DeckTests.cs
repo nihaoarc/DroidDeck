@@ -80,11 +80,16 @@ internal static class DeckTests
             Program.Root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Program.Root);
             PhoneLinkTests.Run();
+            VideoSettingsTests.Run();
+            PhoneFilesTests.Run();
+            TransferWindowTests.Run();
             Check(Program.ParseRotation("Viewport INTERNAL: orientation=3,") == 3 &&
                 Program.ParseRotation("mCurrentOrientation=2") == 2 && Program.ParseRotation("") < 0, "rotation parsing");
             GeometryTests.Run();
             ViewerLayoutTests.Run();
             Profiles();
+            VideoWindowTests.Run();
+            ScreenLayer.TestTools();
             PresetTests.Run();
             ReconnectTests.Run();
             string original = "adb-example-demo._adb-tls-connect._tcp";

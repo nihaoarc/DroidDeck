@@ -114,8 +114,9 @@ public sealed partial class ScreenLayer
         var tools = (System.Windows.Controls.Grid)bar.Child;
         var strip = (System.Windows.Controls.Primitives.UniformGrid)tools.Children[0];
         return !pad.IsHitTestVisible && pad.Background == null && !Playing &&
-            !gameButton.IsEnabled && !editButton.IsEnabled &&
-            gameButton.ToolTip != null && editButton.ToolTip != null &&
+            toolsButton.IsEnabled && videoItem.IsEnabled && transferItem.IsEnabled &&
+            !gameItem.IsEnabled && !editorItem.IsEnabled &&
+            gameItem.ToolTip != null && editorItem.ToolTip != null &&
             strip.Children.Count == 3 && strip.IsEnabled;
     }
 }
