@@ -12,8 +12,9 @@ public static class PhoneLink
     private static readonly object Gate = new object();
     private const string ConnectSuffix = "._adb-tls-connect._tcp";
     private const string HostPort = @"(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[1-9][0-9]{0,4}";
+    private const string MdnsId = @"adb-[a-zA-Z0-9_.-]{1,59}\._adb-tls-connect\._tcp\.?";
     private static readonly Regex Wireless = new Regex(
-        @"^(?<id>adb-[a-zA-Z0-9_.-]{1,59}\._adb-tls-connect\._tcp\.?|" + HostPort +
+        @"^(?<id>" + MdnsId + "|" + HostPort +
         @")[ \t]+device(?=[ \t\r\n]|\z)(?<meta>[^\r\n]*)", RegexOptions.Multiline);
     private static readonly Regex Service = new Regex(
         @"^(?<name>[a-zA-Z0-9_.-]{1,63})[ \t]+_adb-tls-(?<type>connect|pairing)\._tcp\.?[ \t]+(?<ep>" +
@@ -77,6 +78,13 @@ public static class PhoneLink
         if (!IPAddress.TryParse(parts[0], out ip) || ip.ToString() != parts[0]) return false;
         byte first = ip.GetAddressBytes()[0];
         return first != 0 && first != 127 && first < 224 && Int32.Parse(parts[1]) <= 65535;
+    }
+
+    // Addresses and ports can be reused by another device. Only a complete
+    // wireless service instance can be used for unattended reconnection.
+    internal static bool IsMdnsId(string serial)
+    {
+        return serial != null && Regex.IsMatch(serial, @"\A" + MdnsId + @"\z");
     }
 
     internal static List<Device> Devices(string list)

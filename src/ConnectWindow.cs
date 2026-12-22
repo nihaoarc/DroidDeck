@@ -18,6 +18,7 @@ public sealed class ConnectWindow : Window
 {
     public const string WindowTitle = "DroidDeck · 连接手机";
     public string Serial { get; private set; }
+    public bool AutoRetried { get; private set; }
     private enum Page { Nearby, Scan, Pair, Connect }
     private Page page;
     private readonly DispatcherTimer timer = new DispatcherTimer();
@@ -27,15 +28,21 @@ public sealed class ConnectWindow : Window
     private readonly TextBox address = new TextBox { MaxLength = 32 };
     private readonly PasswordBox pin = new PasswordBox { MaxLength = 6 };
     private readonly Image code = new Image { Width = 210, Height = 210, Stretch = Stretch.Uniform };
-    private readonly string reason;
+    private readonly string reason, retrySerial;
     private string instance, secret, pairedEndpoint, lastList;
     private int revision;
     private DateTime expires;
     private bool working, closed, selectExplicitly;
 
-    public ConnectWindow(string message)
+    private bool WaitingForOriginal { get { return retrySerial != null && !selectExplicitly; } }
+
+    public ConnectWindow(string message) : this(message, null) { }
+
+    public ConnectWindow(string message, string retrySerial)
     {
         reason = message;
+        if (PhoneLink.IsMdnsId(retrySerial)) this.retrySerial = retrySerial.TrimEnd('.');
+        else selectExplicitly = retrySerial != null || !String.IsNullOrWhiteSpace(reason);
         Title = WindowTitle;
         Width = 410;
         ResizeMode = ResizeMode.CanMinimize;
@@ -129,7 +136,7 @@ public sealed class ConnectWindow : Window
         {
             if (!String.IsNullOrWhiteSpace(reason)) body.Children.Add(Text(reason, 13, "#FFC097", 6));
             body.Children.Add(Text("手机和电脑接入同一局域网，在手机「开发者选项」里打开「无线调试」。", 14, "#D4DBE6", 9));
-            status.Text = "正在查找已授权的手机…";
+            status.Text = WaitingForOriginal ? "正在查找原手机，找到后会自动重连一次。" : "正在查找已授权的手机…";
             body.Children.Add(status);
             body.Children.Add(devices);
             Buttons(View.ActionButton("手动连接", delegate { ShowPage(Page.Connect); }),
@@ -240,15 +247,35 @@ public sealed class ConnectWindow : Window
         DialogResult = true;
     }
 
-    private void Present(List<PhoneLink.Device> list)
+    // Once a choice is needed, a later scan with fewer devices must not
+    // silently act on the user's behalf. Switching to manual pairing also
+    // disables automatic selection for the rest of this dialog.
+    internal string TryAutoSelect(List<PhoneLink.Device> list)
     {
         if (list.Count > 1) selectExplicitly = true;
-        if (list.Count == 1 && !selectExplicitly) { Accept(list[0].Serial); return; }
+        if (closed || page != Page.Nearby || selectExplicitly || list.Count != 1) return null;
+        string id = list[0].Serial;
+        if (retrySerial != null && !String.Equals(retrySerial, id.TrimEnd('.'), StringComparison.Ordinal))
+            return null;
+        AutoRetried = retrySerial != null;
+        selectExplicitly = true;
+        return id;
+    }
+
+    private void Present(List<PhoneLink.Device> list)
+    {
+        string selection = TryAutoSelect(list);
+        if (selection != null) { Accept(selection); return; }
         string identity = String.Join("\n", list.ConvertAll(d => d.Serial));
         if (identity == lastList) return;
         lastList = identity;
         devices.Children.Clear();
-        status.Text = list.Count == 0 ? "还没找到手机。首次使用请选择配对方式。" : "选择要控制的手机";
+        if (WaitingForOriginal)
+            status.Text = list.Count == 0 ? "原手机上线后会自动重连一次。也可以手动连接。" :
+                "未识别到原手机。要连接下方设备，请手动选择。";
+        else if (list.Count > 0) status.Text = "选择要控制的手机";
+        else status.Text = String.IsNullOrWhiteSpace(reason) ? "还没找到手机。首次使用请选择配对方式。" :
+            "等待手机上线后选择设备，或点「手动连接」。";
         foreach (var device in list)
         {
             var item = device;

@@ -181,8 +181,12 @@ public sealed class GameMap
     internal static GameMap Read(string folder, bool landscape)
     {
         string path = FileName(folder, landscape);
-        if (!File.Exists(path)) path += ".bak";
-        if (!File.Exists(path)) return Default(landscape);
+        return TryRead(path, landscape) ?? TryRead(path + ".bak", landscape);
+    }
+
+    private static GameMap TryRead(string path, bool landscape)
+    {
+        if (!File.Exists(path)) return null;
         try
         {
             GameProfiles.CheckPath(path);
@@ -191,14 +195,14 @@ public sealed class GameMap
             };
             using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                if (input.Length > 65536) return Default(landscape);
+                if (input.Length > 65536) return null;
                 using (var reader = XmlReader.Create(input, options))
                 {
                     var map = (GameMap)new XmlSerializer(typeof(GameMap)).Deserialize(reader);
                     if (map == null || !Between(map.X, 0, 1) || !Between(map.Y, 0, 1))
-                        return Default(landscape);
+                        return null;
                     map.FitStick(landscape, map.X, map.Y);
-                    if (map.Error(landscape) != null) return Default(landscape);
+                    if (map.Error(landscape) != null) return null;
                     map.NormalizeKeys();
                     return map;
                 }
@@ -209,7 +213,7 @@ public sealed class GameMap
         catch (UnauthorizedAccessException) { }
         catch (XmlException) { }
         catch (System.Security.SecurityException) { }
-        return Default(landscape);
+        return null;
     }
 
     internal void Write(string folder, bool landscape)
@@ -219,7 +223,8 @@ public sealed class GameMap
         if (error != null) throw new InvalidOperationException(error);
         snapshot.NormalizeKeys();
         string path = FileName(folder, landscape);
-        if (File.Exists(path) && GameProfiles.Same(snapshot, Read(folder, landscape))) return;
+        var previous = TryRead(path, landscape);
+        if (GameProfiles.Same(snapshot, previous)) return;
         byte[] bytes;
         using (var buffer = new MemoryStream())
         {
@@ -228,7 +233,9 @@ public sealed class GameMap
                 new XmlSerializer(typeof(GameMap)).Serialize(writer, snapshot);
             bytes = buffer.ToArray();
         }
-        GameProfiles.Publish(path + ".bak", bytes);
-        GameProfiles.Publish(path, bytes);
+        // Rotate a valid primary atomically. Never replace a good backup with unreadable XML.
+        string backup = path + ".bak";
+        if (previous == null && !File.Exists(backup)) GameProfiles.Publish(backup, bytes);
+        GameProfiles.Publish(path, bytes, previous == null ? null : backup);
     }
 }

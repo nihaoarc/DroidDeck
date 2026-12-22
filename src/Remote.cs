@@ -20,7 +20,7 @@ using System.Windows.Controls.Primitives;
 
 [assembly:AssemblyTitle("DroidDeck")]
 [assembly:AssemblyProduct("DroidDeck")]
-[assembly:AssemblyVersion("1.0.0.0")]
+[assembly:AssemblyVersion("1.0.1.0")]
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int left,top,right,bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
@@ -110,8 +110,9 @@ static class Program
         return p;
     }
 
-    private static string Mirror()
+    private static string Mirror(out bool interrupted)
     {
+        interrupted = false;
         if (!ConfigureDisplay()) return "无法读取屏幕尺寸，请确认手机已授权并保持连接。";
         using (var bridge = new TouchBridge(Target))
         {
@@ -148,12 +149,27 @@ static class Program
                     if (!p.HasExited && Native.IsWindow(handle))
                         Native.PostMessage(handle, 16, IntPtr.Zero, IntPtr.Zero);
                 }
-                if (p.WaitForExit(1800) && p.ExitCode == 2) return "连接已断开。";
+                if (p.WaitForExit(1800) && p.ExitCode == 2)
+                {
+                    interrupted = true;
+                    return "连接已断开。";
+                }
                 if (!p.HasExited) p.CloseMainWindow();
-                if (overlay.Failed) return "触控连接中断，请重新连接。";
+                if (overlay.Failed)
+                {
+                    interrupted = true;
+                    return "触控连接中断。";
+                }
             }
         }
         return "";
+    }
+
+    // Permit a single automatic attempt per user selection, only for an
+    // interrupted live session. An IP address alone can be reassigned.
+    internal static string RetryTarget(string serial, bool interrupted, bool autoRetried)
+    {
+        return interrupted && !autoRetried && PhoneLink.IsMdnsId(serial) ? serial : null;
     }
 
     private static int Check(bool probe)
@@ -199,17 +215,21 @@ static class Program
                 Portable.Install(Root);
                 if (check) return Check(args[0] == "--probe");
                 Target = PhoneLink.Find();
-                string message = "";
+                string message = "", retrySerial = null;
+                bool autoRetried = false;
                 while (true)
                 {
                     if (String.IsNullOrEmpty(Target))
                     {
-                        var window = new ConnectWindow(message);
+                        var window = new ConnectWindow(message, retrySerial);
                         if (window.ShowDialog() != true) break;
                         Target = window.Serial;
+                        autoRetried = window.AutoRetried;
                     }
-                    message = Mirror();
+                    bool interrupted;
+                    message = Mirror(out interrupted);
                     if (String.IsNullOrEmpty(message)) break;
+                    retrySerial = RetryTarget(Target, interrupted, autoRetried);
                     Target = null;
                 }
                 return 0;

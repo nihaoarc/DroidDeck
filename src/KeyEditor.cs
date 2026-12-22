@@ -63,7 +63,7 @@ internal sealed partial class KeyEditor:Window {
         DockPanel.SetDock(bottom,Dock.Bottom);panel.Children.Add(bottom);
         hint.TextWrapping=TextWrapping.Wrap;hint.MinHeight=36;hint.Margin=new Thickness(0,10,0,10);bottom.Children.Add(hint);
         var footer=new Grid();bottom.Children.Add(footer);
-        var reset=View.ActionButton("恢复默认",delegate{Draft=GameMap.Default(Landscape);Selected=-1;Refresh();});
+        var reset=View.ActionButton("恢复默认",delegate{Draft=GameProfiles.DefaultFor(profileId,Landscape);Selected=-1;Refresh();});
         reset.Width=80;reset.HorizontalAlignment=HorizontalAlignment.Left;footer.Children.Add(reset);
         var cancel=View.ActionButton("取消",Close);cancel.Width=60;cancel.Margin=new Thickness(0,0,112,0);cancel.HorizontalAlignment=HorizontalAlignment.Right;footer.Children.Add(cancel);
         save=View.ActionButton("保存并启用",Commit,true);save.Width=104;save.HorizontalAlignment=HorizontalAlignment.Right;footer.Children.Add(save);

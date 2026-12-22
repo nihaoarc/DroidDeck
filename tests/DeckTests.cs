@@ -83,7 +83,16 @@ internal static class DeckTests
             Check(Program.ParseRotation("Viewport INTERNAL: orientation=3,") == 3 &&
                 Program.ParseRotation("mCurrentOrientation=2") == 2 && Program.ParseRotation("") < 0, "rotation parsing");
             GeometryTests.Run();
+            ViewerLayoutTests.Run();
             Profiles();
+            PresetTests.Run();
+            ReconnectTests.Run();
+            string original = "adb-example-demo._adb-tls-connect._tcp";
+            Check(Program.RetryTarget(original, true, false) == original &&
+                  Program.RetryTarget(original, true, true) == null &&
+                  Program.RetryTarget(original, false, false) == null &&
+                  Program.RetryTarget("192.0.2.1:37171", true, false) == null,
+                  "one retry per interrupted session, no loop on startup failure");
             Screens();
             return 0;
         }

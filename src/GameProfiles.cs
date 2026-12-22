@@ -154,9 +154,10 @@ public static class GameProfiles
     }
 
     // The temporary file is unique and in the destination directory. Flush it before publication.
-    internal static void Publish(string path, byte[] bytes)
+    internal static void Publish(string path, byte[] bytes, string backup = null)
     {
         CheckPath(path);
+        if (backup != null) CheckPath(backup);
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
                                           FileShare.None, 4096, FileOptions.WriteThrough))
@@ -164,7 +165,7 @@ public static class GameProfiles
             output.Write(bytes, 0, bytes.Length);
             output.Flush(true);
         }
-        if (File.Exists(path)) File.Replace(temp, path, null);
+        if (File.Exists(path)) File.Replace(temp, path, backup);
         else File.Move(temp, path);
     }
 
@@ -192,8 +193,8 @@ public static class GameProfiles
             string folder = Folder(p.Id);
             Directory.CreateDirectory(folder);
             CheckPath(folder);
-            GameMap.Default(true).Write(folder, true);
-            GameMap.Default(false).Write(folder, false);
+            DefaultFor(p.Id, true).Write(folder, true);
+            DefaultFor(p.Id, false).Write(folder, false);
             // The profile becomes visible only after both maps are complete.
             Publish(Path.Combine(folder, "name.txt"), Utf8.GetBytes(p.Name));
         });
@@ -224,26 +225,27 @@ public static class GameProfiles
         return true;
     }
 
+    // Return a fresh draft for the profile being edited, which may not be active yet.
+    internal static GameMap DefaultFor(string id, bool landscape)
+    {
+        var map = GameMap.Default(landscape);
+        if (landscape && id == Builtin)
+        {
+            map.Actions.Add(new GameBind { Key = 'E', X = .889, Y = .506 });
+            map.Actions.Add(new GameBind { Key = 'F', X = .787, Y = .761 });
+            map.Actions.Add(new GameBind { Key = 'Q', X = .831, Y = .916 });
+            map.Actions.Add(new GameBind { Key = 'R', X = .806, Y = .568 });
+            map.Actions.Add(new GameBind { Key = 'C', X = .959, Y = .495 });
+        }
+        return map;
+    }
+
     public static GameMap Load(string id, bool landscape)
     {
         lock (Gate)
         {
             var p = Require(id);
-            string folder = Folder(p.Id);
-            if (landscape && p.Id == Builtin &&
-                !File.Exists(Path.Combine(folder, "game-landscape.xml")) &&
-                !File.Exists(Path.Combine(folder, "game-landscape.xml.bak")))
-            {
-                // Relative positions, editable like any other preset.
-                var egg = GameMap.Default(true);
-                egg.Actions.Add(new GameBind { Key = 'E', X = .889, Y = .506 });
-                egg.Actions.Add(new GameBind { Key = 'F', X = .787, Y = .761 });
-                egg.Actions.Add(new GameBind { Key = 'Q', X = .831, Y = .916 });
-                egg.Actions.Add(new GameBind { Key = 'R', X = .806, Y = .568 });
-                egg.Actions.Add(new GameBind { Key = 'C', X = .959, Y = .495 });
-                return egg;
-            }
-            return GameMap.Read(folder, landscape);
+            return GameMap.Read(Folder(p.Id), landscape) ?? DefaultFor(p.Id, landscape);
         }
     }
 

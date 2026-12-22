@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -26,10 +26,10 @@ public sealed partial class ScreenLayer:Window {
  readonly DispatcherTimer sync=new DispatcherTimer(DispatcherPriority.Normal);
  readonly DispatcherTimer scroll=new DispatcherTimer();
  readonly Stopwatch stamp=Stopwatch.StartNew();
- int x0=-1,y0=-1,cw,ch,viewHeight,seen=-1,scale;
+ int x0=-1,y0=-1,cw,ch,seen=-1,scale;
  bool closed,down,scrolling,checking,hasPointer;
  double wheelX,wheelY,wheelTo;
- long lastMove,nextOrientationRead;
+ long lastMove,nextOrientationRead,nextPlacementCheck;
  public bool Failed;
  public ScreenLayer(IntPtr ownerWindow,TouchBridge bridge) {
   owner=ownerWindow;touch=bridge;WindowStyle=WindowStyle.None;AllowsTransparency=true;
@@ -45,7 +45,7 @@ public sealed partial class ScreenLayer:Window {
   }else pad.IsHitTestVisible=false;
   pad.VerticalAlignment=VerticalAlignment.Top;
   root.Children.Add(pad);
-  bar.Height=50;bar.VerticalAlignment=VerticalAlignment.Bottom;
+  bar.Height=ViewerLayout.BarDip;bar.VerticalAlignment=VerticalAlignment.Bottom;
   bar.CornerRadius=new CornerRadius(0,0,12,12);
   bar.Background=new SolidColorBrush(Color.FromRgb(26,27,32));
   bar.BorderBrush=new SolidColorBrush(Color.FromRgb(53,54,62));bar.BorderThickness=new Thickness(0,1,0,0);
@@ -116,16 +116,22 @@ public sealed partial class ScreenLayer:Window {
    GameTick();
   }
   int dpi=(int)Native.GetDpiForWindow(owner);if(dpi<72)dpi=96;
-  if(x0==p.x&&y0==p.y&&cw==r.right&&ch==r.bottom&&scale==dpi)return;
+  bool changed=x0!=p.x||y0!=p.y||cw!=r.right||ch!=r.bottom||scale!=dpi;
+  if(!changed&&stamp.ElapsedMilliseconds<nextPlacementCheck)return;
+  var client=new System.Drawing.Rectangle(p.x,p.y,r.right,r.bottom);
+  var work=System.Windows.Forms.Screen.FromHandle(owner).WorkingArea;
+  bool placed=ViewerLayout.Reserve(owner,client,work,dpi);
+  nextPlacementCheck=stamp.ElapsedMilliseconds+(placed?750:60);
+  if(!changed)return;
   x0=p.x;y0=p.y;cw=r.right;ch=r.bottom;scale=dpi;
-  var area=System.Windows.Forms.Screen.FromHandle(owner).WorkingArea;
-  int bh=(int)Math.Ceiling(50.0*dpi/96);
-  int bottom=Math.Min(area.Bottom,y0+ch+bh);
-  if(bottom-y0<bh+10)bottom=y0+ch+bh;
-  int total=bottom-y0;
-  viewHeight=total-bh;
-  pad.Height=viewHeight*96.0/dpi;layoutArea.Height=pad.Height;DrawMap();
-  Native.SetWindowPos(hwnd,IntPtr.Zero,p.x,p.y,cw,total,0x0014);
+  AlignControls(ch,dpi);
+  Native.SetWindowPos(hwnd,IntPtr.Zero,x0,y0,cw,ch+ViewerLayout.BarPixels(dpi),0x0014);
+ }
+ void AlignControls(int videoHeight,int dpi){
+  // The input surface, editor and mouse mapping share the full client height.
+  pad.Height=layoutArea.Height=videoHeight*96.0/dpi;
+  bar.Height=ViewerLayout.BarPixels(dpi)*96.0/dpi;
+  DrawMap();
  }
  static bool Map(double mx,double my,int w,int h,int video,int rotation,bool clamp,out int x,out int y){
   x=y=0;
