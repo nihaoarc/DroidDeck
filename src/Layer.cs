@@ -17,6 +17,8 @@ using System.Windows.Automation;
 using System.Windows.Markup;
 using System.Windows.Controls.Primitives;
 public sealed partial class ScreenLayer:Window {
+ // Android accessibility global action IDs, shared by the toolbar and mouse.
+ const int BackAction=1,HomeAction=2,RecentsAction=3;
  readonly IntPtr owner;
  IntPtr hwnd;
  readonly TouchBridge touch;
@@ -54,9 +56,9 @@ public sealed partial class ScreenLayer:Window {
   root.Children.Add(bar);
   var strip=new UniformGrid{Rows=1,Columns=3,Margin=new Thickness(6,2,6,3),MaxWidth=550};
   bar.Child=strip;
-  strip.Children.Add(KeyButton("最近任务",3,"M 5,3 L 15,3 Q 18,3 18,6 L18,15 Q18,18 15,18 L6,18 Q3,18 3,15 L 3,6 Q3,3 6,3 Z"));
-  strip.Children.Add(KeyButton("主页",2,"M10,2 A8,8 0 1 0 10.01,2 Z"));
-  strip.Children.Add(KeyButton("返回",1,"M16,3 L5,9.5 Q3,10.5 5,11.5 L16,18 Q17.5,18.8 17.5,17 L17.5,4 Q17.5,2.2 16,3 Z"));
+  strip.Children.Add(KeyButton("最近任务",RecentsAction,"按下滚轮","M 5,3 L 15,3 Q 18,3 18,6 L18,15 Q18,18 15,18 L6,18 Q3,18 3,15 L 3,6 Q3,3 6,3 Z"));
+  strip.Children.Add(KeyButton("主页",HomeAction,"侧键 2","M10,2 A8,8 0 1 0 10.01,2 Z"));
+  strip.Children.Add(KeyButton("返回",BackAction,"侧键 1 或右键","M16,3 L5,9.5 Q3,10.5 5,11.5 L16,18 Q17.5,18.8 17.5,17 L17.5,4 Q17.5,2.2 16,3 Z"));
   SetupGame(strip);
   pad.MouseDown+=Press;pad.MouseMove+=Motion;pad.MouseUp+=Release;
   pad.LostMouseCapture+=delegate{EndTouch();};
@@ -76,9 +78,10 @@ public sealed partial class ScreenLayer:Window {
   if(msg==0x8){CancelInput();} if(msg==0x21&&!Playing){handled=true;return new IntPtr(3);}
   return IntPtr.Zero;
  }
- Button KeyButton(string title,int action,string data){
-  var b=new Button {Focusable=false,ToolTip=title,Cursor=Cursors.Hand,Tag=action};
+ Button KeyButton(string title,int action,string shortcut,string data){
+  var b=new Button {Focusable=false,ToolTip=title+"  ·  "+shortcut,Cursor=Cursors.Hand,Tag=action};
   AutomationProperties.SetName(b,title);
+  AutomationProperties.SetHelpText(b,shortcut);
   b.Content=new System.Windows.Shapes.Path{Data=Geometry.Parse(data),Stroke=Brushes.WhiteSmoke,StrokeThickness=1.85,StrokeLineJoin=PenLineJoin.Round,Width=20,Height=20,Stretch=Stretch.Uniform};
   b.Template=(ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
    <Border x:Name='bg' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Background='Transparent' Margin='2,0' CornerRadius='9'><ContentPresenter VerticalAlignment='Center' HorizontalAlignment='Center'/></Border>
@@ -181,12 +184,25 @@ public sealed partial class ScreenLayer:Window {
    string result=PhoneLink.Adb(shell+"cmd accessibility call-system-action "+action);
    if(result.IndexOf("unknown command",StringComparison.OrdinalIgnoreCase)>=0 ||
       result.IndexOf("not found",StringComparison.OrdinalIgnoreCase)>=0)
-     PhoneLink.Adb(shell+"input keyevent "+(action==1?4:action==2?3:187));
+     PhoneLink.Adb(shell+"input keyevent "+(action==BackAction?4:action==HomeAction?3:187));
   });
  }
+ static bool HandleMouseNavigation(MouseButtonEventArgs e,Action<int> navigate){
+  int action;
+  switch(e.ChangedButton){
+   case MouseButton.Right:
+   case MouseButton.XButton1:action=BackAction;break;
+   case MouseButton.XButton2:action=HomeAction;break;
+   case MouseButton.Middle:action=RecentsAction;break;
+   default:return false;
+  }
+  // Consume both edges, but dispatch only once per click.
+  e.Handled=true;
+  if(e.RoutedEvent==Mouse.MouseDownEvent)navigate(action);
+  return true;
+ }
  void Press(object sender,MouseButtonEventArgs e){
-  if(e.ChangedButton==MouseButton.Right){Navigate(1);return;}
-  if(e.ChangedButton==MouseButton.Middle){Navigate(2);return;}
+  if(HandleMouseNavigation(e,Navigate))return;
   if(e.ChangedButton!=MouseButton.Left)return;
   FocusOwner();EndTouch();int x,y;
   if(!At(e.GetPosition(pad),false,out x,out y))return;
@@ -200,6 +216,7 @@ public sealed partial class ScreenLayer:Window {
   int x,y;if(At(e.GetPosition(pad),true,out x,out y))touch.Move(x,y);
  }
  void Release(object sender,MouseButtonEventArgs e){
+  if(HandleMouseNavigation(e,Navigate))return;
   if(e.ChangedButton!=MouseButton.Left||!down)return;
   int x,y;if(At(e.GetPosition(pad),true,out x,out y))touch.Move(x,y);
   EndTouch();e.Handled=true;

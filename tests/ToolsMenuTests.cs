@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -56,6 +57,45 @@ public sealed partial class ScreenLayer
         using (var file = File.Create(System.IO.Path.Combine(Program.Root, "Tools.png"))) png.Save(file);
     }
 
+    void CheckMouseNavigation()
+    {
+        var strip = (UniformGrid)((Grid)bar.Child).Children[0];
+        var buttons = new[] { MouseButton.Middle, MouseButton.XButton2, MouseButton.XButton1, MouseButton.Right, MouseButton.Left };
+        int[] expected = { 3, 2, 1, 1, 0 };
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            int calls = 0, action = 0;
+            foreach (var edge in new[] { Mouse.MouseDownEvent, Mouse.MouseUpEvent })
+            {
+                var e = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, buttons[i]) { RoutedEvent = edge };
+                bool handled = HandleMouseNavigation(e, id => { calls++; action = id; });
+                bool shortcut = expected[i] != 0;
+                VerifyTool(handled == shortcut && e.Handled == shortcut && calls == (shortcut ? 1 : 0) &&
+                    action == expected[i], "mouse navigation on press only " + buttons[i]);
+            }
+            if (i < 3) VerifyTool((int)((Button)strip.Children[i]).Tag == action, "same action as toolbar " + buttons[i]);
+        }
+        Console.WriteLine("PASS mouse X1 back, X2 home, middle recents, right back and left passthrough");
+    }
+
+    void CheckWheelScroll()
+    {
+        // Use the unshown game layer and its offline touch sink, never the desktop pointer.
+        VerifyTool(Playing && !IsVisible, "hidden game layer");
+        cw = Program.Video / 10000;
+        ch = Program.Video % 10000;
+        scale = 96;
+        foreach (int delta in new[] { 120, -120 })
+        {
+            var e = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, delta) { RoutedEvent = Mouse.MouseWheelEvent };
+            pad.RaiseEvent(e);
+            VerifyTool(e.Handled && scrolling && scroll.IsEnabled && (wheelTo - wheelY) * delta > 0,
+                "wheel still scrolls in both directions");
+            EndTouch();
+        }
+        Console.WriteLine("PASS wheel rotation scrolls independently of middle click");
+    }
+
     internal static void TestTools()
     {
         var chosen = new VideoSettings(2, 90);
@@ -69,6 +109,8 @@ public sealed partial class ScreenLayer
                 VerifyTool(args.StartsWith("-s " + Program.Target + " ") && args.Contains(" " + chosen.Arguments + " ") &&
                     args.Contains("--no-clipboard-autosync") && args.Contains("--mouse=disabled") == multi &&
                     !args.Contains("--max-fps=60"), "selected stream and original control mode");
+                VerifyTool(multi ? !args.Contains("--mouse-bind") : args.Contains(" --mouse-bind=bsbh:+sbh "),
+                    "only basic mode delegates mouse navigation to scrcpy");
             }
         }
         finally { Program.Target = savedTarget; }
@@ -79,6 +121,7 @@ public sealed partial class ScreenLayer
             {
                 layer.ArrangeTools(174);
                 layer.ArrangeTools(378);
+                layer.CheckMouseNavigation();
                 VerifyTool(layer.gameItem.IsEnabled && layer.editorItem.IsEnabled &&
                     layer.toolLabel.Visibility == Visibility.Visible && layer.videoItem.IsEnabled &&
                     layer.transferItem.IsEnabled && ((TextBlock)layer.videoItem.Tag).Text == chosen.Summary,
@@ -90,6 +133,7 @@ public sealed partial class ScreenLayer
                     layer.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
                     VerifyTool(layer.Playing == enable && layer.ResumeGame == enable &&
                         AutomationProperties.GetName(layer.toolsButton).Contains("工具"), "toggle game mode");
+                    if (enable) layer.CheckWheelScroll();
                 }
                 layer.editor = new KeyEditor(GameMap.Load(true), true);
                 layer.UpdateButtons();

@@ -20,7 +20,7 @@ using System.Windows.Controls.Primitives;
 
 [assembly:AssemblyTitle("DroidDeck")]
 [assembly:AssemblyProduct("DroidDeck")]
-[assembly:AssemblyVersion("1.1.0.0")]
+[assembly:AssemblyVersion("1.1.1.0")]
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int left,top,right,bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
@@ -109,7 +109,9 @@ static class Program
         var work = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea;
         bool land = DeviceScreen.Landscape(Rotation);
         int length = Math.Min(land ? 1400 : 1040, Math.Max(300, (int)((land ? work.Width : work.Height) * .80)));
-        si.Arguments = "-s " + Target + (multi ? " --mouse=disabled --keyboard=uhid" : "") +
+        // Basic mode sends right, middle, X1 and X2 to scrcpy. Keep Shift+right passthrough.
+        string controls = multi ? " --mouse=disabled --keyboard=uhid" : " --mouse-bind=bsbh:+sbh";
+        si.Arguments = "-s " + Target + controls +
             " " + settings.Arguments + " --no-clipboard-autosync --window-title=\"" + Title + "\"" +
             (land ? " --window-width=" : " --window-height=") + length;
         return si;
