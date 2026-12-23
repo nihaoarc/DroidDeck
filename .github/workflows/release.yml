@@ -15,12 +15,12 @@ concurrency:
 
 jobs:
   release:
-    # Only the v1.1.0 -> v1.1.1 release push may run without a manual dispatch.
+    # Only the v1.1.1 -> v1.1.2 release push may run without a manual dispatch.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.before == '49d17f709052dfedaf99a6e1ec38bf03c10bb2c6' &&
-        startsWith(github.event.head_commit.message, 'DroidDeck 1.1.1: ')))
+       (github.event.before == '1c81dfd1a8c1cd4bfccc8138df0113a61e26c6e1' &&
+        startsWith(github.event.head_commit.message, 'DroidDeck 1.1.2: ')))
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -57,15 +57,13 @@ jobs:
 
           在 Android 11 或更高版本手机上开启「开发者选项 → 无线调试」，用「使用二维码配对设备」扫描电脑二维码。也支持六位配对码和手动连接。
 
-          ### v1.1.1 鼠标导航
+          ### v1.1.2 唤醒刷新与实时监测
 
-          鼠标移到投屏画面内，即可使用底栏对应的三个快捷键。
+          - **唤醒刷新**　手机从锁屏恢复后，自动重启当前投屏画面一次。窗口会短暂消失，原有画质、帧率上限和游戏模式会保留。最小化或打开工具时会稍后刷新。
+          - **实时帧率**　底栏显示电脑端实际渲染的 FPS。静止画面可能降到 0。窗口较窄时可从「工具」查看。
+          - **实时延迟**　显示电脑与手机之间的 ADB 往返毫秒数，不含视频编解码和屏幕显示耗时。暂无数据时显示「—」。
 
-          - **侧键 1** 返回上一级。右键仍然可以返回。
-          - **侧键 2** 回到手机桌面。
-          - **按下滚轮** 打开最近任务。向上或向下滚动仍可滑动页面。
-
-          普通投屏、游戏模式和基础反控都支持这些操作。鼠标悬停在底栏导航按钮上可以查看快捷键。
+          如果手机系统限制了锁屏状态读取，自动刷新可能不可用。无线调试断开时仍需先恢复连接。
 
           「工具 → 游戏模式」启用 WASD 移动与空格跳跃。「工具 → 游戏键位」可调整按键、切换或新建方案。多点映射需要手机支持 uinput。
 

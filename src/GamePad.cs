@@ -12,6 +12,7 @@ internal sealed class GamePad {
     readonly int rotation;
     readonly bool land;
     bool stick;
+    internal bool HasPressedKeys { get { return down.Count != 0; } }
     public GamePad(TouchBridge device,GameMap layout,int angle){
         sink=device; map=layout; rotation=angle; land=DeviceScreen.Landscape(angle);
     }

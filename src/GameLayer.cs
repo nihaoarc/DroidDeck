@@ -77,10 +77,11 @@ public sealed partial class ScreenLayer {
         if(editor!=null)editor.Orientation(Landscape);
         DrawMap();
     }
-    void SetFocusMode(bool enabled){
+    void SetFocusMode(bool enabled,bool focus=true){
         if(hwnd==IntPtr.Zero||closed)return;
         int flags=Native.GetWindowLong(hwnd,-20);
         Native.SetWindowLong(hwnd,-20,enabled?(flags&~0x08000000):(flags|0x08000000));
+        if(!focus)return;
         if(enabled)FocusGame();
         else if(owner!=IntPtr.Zero)Native.SetForegroundWindow(owner);
     }
@@ -92,12 +93,12 @@ public sealed partial class ScreenLayer {
         }
         if(!IsKeyboardFocusWithin)Keyboard.Focus(this);
     }
-    void Toggle(bool enable){
+    void Toggle(bool enable,bool focus=true){
         if(touch==null||editor!=null||closed)return;
         CancelInput();
         inGame=enable;
         RefreshGame();
-        SetFocusMode(Playing);
+        SetFocusMode(Playing,focus);
         UpdateButtons();
     }
     void GameTick(){

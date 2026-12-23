@@ -1,0 +1,72 @@
+using System;
+
+internal static class WakeRefreshTests
+{
+    static void Check(bool result, string message)
+    {
+        if (!result) throw new InvalidOperationException("Wake refresh: " + message);
+    }
+
+    static PhoneProbe.Sample State(long n, bool? awake, bool? locked, long wake, long sleep)
+    {
+        return new PhoneProbe.Sample(n, 10, awake, locked, wake, sleep);
+    }
+
+    internal static void Run()
+    {
+        var session = new WakeRefresh();
+        session.Observe(State(1, true, false, 40, 20));
+        session.Observe(State(2, true, false, 40, 20));
+        Check(!session.Pending && !session.Take(true), "initial state must not restart");
+        session.Observe(State(3, false, true, 40, 70));
+        session.Observe(null);
+        session.Observe(State(4, true, true, 80, 70));
+        session.Observe(State(5, true, null, 80, 70));
+        Check(session.Inactive && !session.Take(true), "stay idle until unlock confirmed");
+        var ready = State(6, true, false, 80, 70);
+        session.Observe(ready);
+        session.Observe(ready);
+        Check(!session.Take(true), "same sample cannot confirm readiness twice");
+        session.Observe(State(7, true, false, 80, 70));
+        Check(!session.Take(false) && session.Pending, "defer refresh when busy");
+        session.Observe(null);
+        Check(!session.Take(true), "no refresh on stale data");
+        session.Observe(State(8, true, false, 80, 70));
+        session.Observe(State(9, true, false, 80, 70));
+        Check(session.Take(true) && !session.Take(true), "one refresh on unlock");
+        session.Observe(State(10, true, false, 80, 70));
+        Check(!session.Pending, "do not loop after refresh");
+        Console.WriteLine("PASS wake, unlock, deferred refresh, stale samples and single restart");
+
+        session.Observe(State(11, true, false, 110, 100));
+        session.Observe(State(12, true, false, 110, 100));
+        Check(session.Take(true), "wake during gap in sampling");
+        session.Observe(State(13, true, false, 115, 100));
+        Check(!session.Pending, "no intervening sleep");
+        session.Observe(State(14, false, false, 115, 116));
+        session.Observe(State(15, true, false, 120, 116));
+        session.Observe(State(16, false, true, 120, 121));
+        Check(!session.Take(true), "second lock during stabilization");
+        var asleep = new WakeRefresh();
+        asleep.Observe(State(1, false, null, 200, 220));
+        asleep.Observe(State(2, true, null, 250, 220));
+        asleep.Observe(State(3, true, null, 250, 220));
+        Check(asleep.Take(true), "ROM without keyguard field");
+        asleep.Observe(State(4, true, false, 270, 260));
+        asleep.Observe(State(5, true, false, 270, 260));
+        Check(!asleep.Take(false), "defer first cycle");
+        asleep.Observe(State(6, true, false, 290, 280));
+        Check(!asleep.Take(true), "new wake needs its own confirmation");
+        asleep.Observe(State(7, true, false, 290, 280));
+        Check(asleep.Take(true), "resume after second stable sample");
+        Console.WriteLine("PASS missed sleep, repeated lock and power-only detection");
+
+        var pos = new WakeWindow(-1200, 90, 378, 825, false);
+        var si = Program.ViewerStartInfo(true, new VideoSettings(2,120), pos);
+        Check(si.Arguments.Contains("--no-power-on") && si.Arguments.Contains("--print-fps") &&
+            si.Arguments.Contains("--window-x=-1200 --window-y=90 --window-width=378 --window-height=825") &&
+            si.Arguments.Contains("--max-fps=120") && si.EnvironmentVariables["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"] == "0",
+            "reuse position and video choices without waking phone");
+        Console.WriteLine("PASS refresh arguments, negative monitor origin and no wake on start");
+    }
+}

@@ -37,7 +37,7 @@ public sealed partial class ScreenLayer
         toolMenu.Measure(new Size(toolMenu.Width, Double.PositiveInfinity));
         toolMenu.Arrange(new Rect(toolMenu.DesiredSize));
         toolMenu.UpdateLayout();
-        VerifyTool(toolMenu.ActualHeight > 170 && toolMenu.ActualHeight < 240 &&
+        VerifyTool(toolMenu.ActualHeight > 200 && toolMenu.ActualHeight < 260 &&
             gameItem.ActualWidth > 236 && editorItem.ActualHeight >= 40, "visible menu layout");
         int width = (int)bar.ActualWidth;
         int height = (int)Math.Ceiling(toolMenu.ActualHeight) + 20 + ViewerLayout.BarDip;
@@ -107,7 +107,7 @@ public sealed partial class ScreenLayer
             {
                 string args = Program.ViewerStartInfo(multi, chosen).Arguments;
                 VerifyTool(args.StartsWith("-s " + Program.Target + " ") && args.Contains(" " + chosen.Arguments + " ") &&
-                    args.Contains("--no-clipboard-autosync") && args.Contains("--mouse=disabled") == multi &&
+                    args.Contains("--print-fps") && args.Contains("--no-clipboard-autosync") && args.Contains("--mouse=disabled") == multi &&
                     !args.Contains("--max-fps=60"), "selected stream and original control mode");
                 VerifyTool(multi ? !args.Contains("--mouse-bind") : args.Contains(" --mouse-bind=bsbh:+sbh "),
                     "only basic mode delegates mouse navigation to scrcpy");
@@ -120,7 +120,24 @@ public sealed partial class ScreenLayer
             try
             {
                 layer.ArrangeTools(174);
+                layer.SetReadings(null, null);
+                VerifyTool(!layer.readings.IsHitTestVisible || layer.readings.Visibility == Visibility.Collapsed,
+                    "tiny toolbar retains navigation");
+                VerifyTool(((string)layer.toolMenu.Tag).Contains("— FPS"), "unavailable measurements");
+                layer.ArrangeTools(260);
+                layer.SetReadings(0, 1234);
+                VerifyTool(layer.compact && layer.fpsValue.Text == "0 FPS" && layer.rttValue.Text == "1234 ms",
+                    "zero frames and compact units");
                 layer.ArrangeTools(378);
+                layer.SetReadings(87, 14);
+                VerifyTool(!layer.compact && layer.fpsValue.Text == "87" && layer.rttValue.Text == "14" &&
+                    ((string)layer.toolMenu.Tag).Contains("ADB 延迟 14 ms"), "readings and explicit round trip label");
+                VerifyTool(layer.CanRestart(), "refresh when idle");
+                layer.toolDialog = new Window();
+                VerifyTool(!layer.CanRestart(), "never interrupt a transfer or a settings dialog");
+                layer.toolDialog.Close();
+                layer.toolDialog = null;
+                Console.WriteLine("PASS live toolbar, compact units, diagnostics menu and protected transfers");
                 layer.CheckMouseNavigation();
                 VerifyTool(layer.gameItem.IsEnabled && layer.editorItem.IsEnabled &&
                     layer.toolLabel.Visibility == Visibility.Visible && layer.videoItem.IsEnabled &&
@@ -136,6 +153,7 @@ public sealed partial class ScreenLayer
                     if (enable) layer.CheckWheelScroll();
                 }
                 layer.editor = new KeyEditor(GameMap.Load(true), true);
+                VerifyTool(!layer.CanRestart(), "never discard a key layout draft");
                 layer.UpdateButtons();
                 VerifyTool(!layer.videoItem.IsEnabled && !layer.gameItem.IsEnabled && layer.editorItem.IsEnabled &&
                     layer.transferItem.IsEnabled, "protect draft keys during editing");

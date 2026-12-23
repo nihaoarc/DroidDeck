@@ -89,12 +89,12 @@ public sealed partial class ScreenLayer:Window {
    <Trigger Property='IsPressed' Value='True'><Setter TargetName='bg' Property='Background' Value='#326FC9'/></Trigger></ControlTemplate.Triggers></ControlTemplate>");
   b.Click+=delegate{Navigate(action);};return b;
  }
- public void Begin(bool resumeGame=false){
+ public void Begin(bool resumeGame=false,bool focus=true){
   new WindowInteropHelper(this).Owner=owner;
   Show();Follow();
   if(closed)return;
   sync.Start();
-  if(resumeGame)Toggle(true);
+  if(resumeGame)Toggle(true,focus);
  }
  async void UpdateOrientation(){
   if(checking)return;
@@ -113,6 +113,7 @@ public sealed partial class ScreenLayer:Window {
   if(closed)return;
   if(!Native.IsWindow(owner)){Close();return;}
   if(touch!=null&&!touch.Alive){Failed=true;Close();return;}
+  if(CheckSession())return;
   if(Native.IsIconic(owner)||!Native.IsWindowVisible(owner)){
    if(IsVisible){toolMenu.IsOpen=false;CancelInput();Hide();}return;
   }

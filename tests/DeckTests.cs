@@ -80,6 +80,9 @@ internal static class DeckTests
             Program.Root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Program.Root);
             PhoneLinkTests.Run();
+            PhoneProbeTests.Run();
+            StreamStatsTests.Run();
+            WakeRefreshTests.Run();
             VideoSettingsTests.Run();
             PhoneFilesTests.Run();
             TransferWindowTests.Run();

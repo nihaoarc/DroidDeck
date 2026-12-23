@@ -20,7 +20,7 @@ using System.Windows.Controls.Primitives;
 
 [assembly:AssemblyTitle("DroidDeck")]
 [assembly:AssemblyProduct("DroidDeck")]
-[assembly:AssemblyVersion("1.1.1.0")]
+[assembly:AssemblyVersion("1.1.2.0")]
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int left,top,right,bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
@@ -97,7 +97,7 @@ static class Program
         Revision = Interlocked.Increment(ref revision);
     }
 
-    internal static ProcessStartInfo ViewerStartInfo(bool multi, VideoSettings settings)
+    internal static ProcessStartInfo ViewerStartInfo(bool multi, VideoSettings settings, WakeWindow restore = null)
     {
         var si = new ProcessStartInfo(Path.Combine(Bin, "scrcpy.exe")) {
             WorkingDirectory = Bin, UseShellExecute = false, CreateNoWindow = true,
@@ -112,14 +112,16 @@ static class Program
         // Basic mode sends right, middle, X1 and X2 to scrcpy. Keep Shift+right passthrough.
         string controls = multi ? " --mouse=disabled --keyboard=uhid" : " --mouse-bind=bsbh:+sbh";
         si.Arguments = "-s " + Target + controls +
-            " " + settings.Arguments + " --no-clipboard-autosync --window-title=\"" + Title + "\"" +
-            (land ? " --window-width=" : " --window-height=") + length;
+            " " + settings.Arguments + " --print-fps --no-clipboard-autosync --window-title=\"" + Title + "\"";
+        if (restore != null) restore.Apply(si);
+        else si.Arguments += (land ? " --window-width=" : " --window-height=") + length;
         return si;
     }
 
-    private static Process StartPhone(bool multi, VideoSettings settings)
+    private static Process StartPhone(bool multi, VideoSettings settings, StreamStats stats, WakeWindow restore)
     {
-        var p = new Process { StartInfo = ViewerStartInfo(multi, settings) };
+        var p = new Process { StartInfo = ViewerStartInfo(multi, settings, restore) };
+        p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { stats.OnLine(e.Data); };
         p.OutputDataReceived += ReadLog;
         p.ErrorDataReceived += ReadLog;
         p.Start();
@@ -133,14 +135,18 @@ static class Program
         interrupted = false;
         if (!ConfigureDisplay()) return "无法读取屏幕尺寸，请确认手机已授权并保持连接。";
         using (var bridge = new TouchBridge(Target))
+        using (var probe = new PhoneProbe(Target))
         {
+            probe.Start();
             Thread.Sleep(620);
             bool multi = bridge.Alive, resumeGame = false;
-            // A settings change restarts just the viewer, preserving the selected
+            // A wake or settings change restarts just the viewer, preserving the selected
             // transport, touch device and the current session's retry budget.
             var settings = VideoSettings.Load(Root);
+            WakeWindow restore = null;
+            var stats = new StreamStats();
             while (true)
-            using (var p = StartPhone(multi, settings))
+            using (var p = StartPhone(multi, settings, stats, restore))
             {
                 IntPtr handle = IntPtr.Zero;
                 for (int i = 0; i < 140 && !p.HasExited; i++)
@@ -155,11 +161,12 @@ static class Program
                     return "暂时无法打开手机画面。请检查无线调试，或调低画质和帧率后重试。";
                 }
                 var overlay = new ScreenLayer(handle, multi ? bridge : null, settings);
+                overlay.Monitor(stats, probe, restore != null && restore.Maximized);
                 var frame = new DispatcherFrame();
                 overlay.Closed += delegate { frame.Continue = false; };
                 try
                 {
-                    overlay.Begin(resumeGame);
+                    overlay.Begin(resumeGame, restore == null);
                     Dispatcher.PushFrame(frame);
                 }
                 finally
@@ -182,6 +189,8 @@ static class Program
                 p.WaitForExit(); // Drain this viewer's async texture messages before the next one.
                 settings = overlay.RestartWith;
                 resumeGame = overlay.ResumeGame;
+                restore = overlay.WakePosition;
+                stats = new StreamStats();
             }
         }
     }
