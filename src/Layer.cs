@@ -4,7 +4,6 @@ using System.IO;
 using System.Reflection;
 using System.Diagnostics;
 using System.Threading;
-using System.Threading.Tasks;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -28,6 +27,7 @@ public sealed partial class ScreenLayer:Window {
  readonly DispatcherTimer sync=new DispatcherTimer(DispatcherPriority.Normal);
  readonly DispatcherTimer scroll=new DispatcherTimer();
  readonly Stopwatch stamp=Stopwatch.StartNew();
+ readonly NavigationQueue navigation;
  int x0=-1,y0=-1,cw,ch,scale;
  bool closed,down,scrolling,hasPointer;
  double wheelX,wheelY,wheelTo;
@@ -36,6 +36,7 @@ public sealed partial class ScreenLayer:Window {
  public ScreenLayer(IntPtr ownerWindow,TouchBridge bridge):this(ownerWindow,bridge,VideoSettings.Default){}
  internal ScreenLayer(IntPtr ownerWindow,TouchBridge bridge,VideoSettings settings) {
   videoSettings=settings;
+  navigation=new NavigationQueue(Program.Target,()=>stamp.ElapsedMilliseconds);
   owner=ownerWindow;touch=bridge;WindowStyle=WindowStyle.None;AllowsTransparency=true;
   Background=Brushes.Transparent;ShowInTaskbar=false;ShowActivated=false;ResizeMode=ResizeMode.NoResize;
   Title=WindowName;WindowStartupLocation=WindowStartupLocation.Manual;
@@ -72,7 +73,7 @@ public sealed partial class ScreenLayer:Window {
    Native.SetWindowLong(hwnd,-20,Native.GetWindowLong(hwnd,-20)|0x08000000|0x80);
    HwndSource.FromHwnd(hwnd).AddHook(Hook);
   };
-  Closed+=delegate{closed=true;sync.Stop();EndTouch();};
+  Closed+=delegate{closed=true;sync.Stop();navigation.Cancel(true);EndTouch();};
  }
  IntPtr Hook(IntPtr h,int msg,IntPtr w,IntPtr l,ref bool handled){
   if(msg==0x8){CancelInput();} if(msg==0x21&&!Playing){handled=true;return new IntPtr(3);}
@@ -102,7 +103,7 @@ public sealed partial class ScreenLayer:Window {
   if(touch!=null&&!touch.Alive){Failed=true;Close();return;}
   CheckSession();
   if(Native.IsIconic(owner)||!Native.IsWindowVisible(owner)){
-   if(IsVisible){toolMenu.IsOpen=false;CancelInput();Hide();}return;
+   if(IsVisible){navigation.Cancel();toolMenu.IsOpen=false;CancelInput();Hide();}return;
   }
   if(!IsVisible){Show();cw=0;}
   Native.R r;var p=new Native.P();
@@ -171,13 +172,7 @@ public sealed partial class ScreenLayer:Window {
   if(closed)return;
   if(relay!=null)relay.Motion();
   CancelInput();FocusOwner();
-  string shell="-s "+Program.Target+" shell ";
-  Task.Run(delegate{
-   string result=PhoneLink.Adb(shell+"cmd accessibility call-system-action "+action);
-   if(result.IndexOf("unknown command",StringComparison.OrdinalIgnoreCase)>=0 ||
-      result.IndexOf("not found",StringComparison.OrdinalIgnoreCase)>=0)
-     PhoneLink.Adb(shell+"input keyevent "+(action==BackAction?4:action==HomeAction?3:187));
-  });
+  navigation.Send(action);
  }
  static bool HandleMouseNavigation(MouseButtonEventArgs e,Action<int> navigate){
   int action;

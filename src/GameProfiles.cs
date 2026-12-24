@@ -20,6 +20,7 @@ public static class GameProfiles
     private static readonly object Gate = new object();
     private static GameProfile current;
     private static string currentRoot;
+    private static bool temporaryFallback;
 
     private static GameProfile Egg()
     {
@@ -97,6 +98,7 @@ public static class GameProfiles
         catch (UnauthorizedAccessException) { }
         catch (InvalidOperationException) { }
         catch (DecoderFallbackException) { }
+        catch (System.Security.SecurityException) { }
         return null;
     }
 
@@ -113,14 +115,18 @@ public static class GameProfiles
         {
             currentRoot = Root;
             current = null;
+            temporaryFallback = false;
             try
             {
                 CheckPath(Profiles);
-                current = Resolve(ReadText(Last));
+                string id = ReadText(Last);
+                current = Resolve(id);
+                temporaryFallback = current == null && IsId(id);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             catch (DecoderFallbackException) { }
+            catch (System.Security.SecurityException) { }
             if (current == null) current = Egg();
         }
         return current;
@@ -157,19 +163,29 @@ public static class GameProfiles
     }
 
     // The temporary file is unique and in the destination directory. Flush it before publication.
-    internal static void Publish(string path, byte[] bytes, string backup = null)
+    internal static void Publish(string path, byte[] bytes, string backup = null, Func<string, bool> recycle = null)
     {
         CheckPath(path);
         if (backup != null) CheckPath(backup);
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
-                                          FileShare.None, 4096, FileOptions.WriteThrough))
+        PartialRecycle pending = null;
+        try
         {
-            output.Write(bytes, 0, bytes.Length);
-            output.Flush(true);
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
+                                              FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                pending = new PartialRecycle(output);
+                output.Write(bytes, 0, bytes.Length);
+                output.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(temp, path, backup);
+            else File.Move(temp, path);
         }
-        if (File.Exists(path)) File.Replace(temp, path, backup);
-        else File.Move(temp, path);
+        catch
+        {
+            if (pending != null) pending.TryMove(recycle ?? PartialRecycle.Move);
+            throw;
+        }
     }
 
     private static void Commit(Action action)
@@ -243,21 +259,52 @@ public static class GameProfiles
         return map;
     }
 
-    public static GameMap Load(string id, bool landscape)
+    private static GameMap ReadMap(GameProfile profile, bool landscape)
+    {
+        var map = GameMap.Read(Folder(profile.Id), landscape) ?? DefaultFor(profile.Id, landscape);
+        map.ProfileId = profile.Id;
+        map.ProfileRoot = Root;
+        return map;
+    }
+
+    // Only automatic loads may fall back. Never redirect a user's selection or save.
+    internal static GameMap LoadCurrent(bool landscape)
     {
         lock (Gate)
         {
-            var p = Require(id);
-            return GameMap.Read(Folder(p.Id), landscape) ?? DefaultFor(p.Id, landscape);
+            var next = Resolve(Current().Id);
+            GameMap map = null;
+            if (next != null)
+            {
+                try { map = ReadMap(next, landscape); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                catch (System.Security.SecurityException) { }
+            }
+            if (map == null)
+            {
+                next = Egg();
+                map = ReadMap(next, landscape);
+                // Preserve current.txt in case the directory is only temporarily unavailable.
+                temporaryFallback = true;
+            }
+            current = next;
+            return map;
         }
+    }
+
+    public static GameMap Load(string id, bool landscape)
+    {
+        lock (Gate) return ReadMap(Require(id), landscape);
     }
 
     private static void Activate(GameProfile p)
     {
-        if (Current().Id == p.Id) return;
+        if (Current().Id == p.Id && !temporaryFallback) { current = p; return; }
         CheckPath(Profiles);
         Directory.CreateDirectory(Profiles);
         Publish(Last, Utf8.GetBytes(p.Id));
+        temporaryFallback = false;
         current = p;
     }
 
@@ -266,18 +313,25 @@ public static class GameProfiles
         Commit(delegate { Activate(Require(id)); });
     }
 
+    private static void SaveMap(string id, bool landscape, GameMap map)
+    {
+        if (map.ProfileId != null && (map.ProfileId != id || map.ProfileRoot != Root))
+            throw new InvalidOperationException("游戏方案已变更，请重新打开键位。");
+        map.Write(Folder(id), landscape);
+    }
+
     public static void Enable(string id, bool landscape, GameMap map)
     {
         if (map == null) throw new InvalidOperationException("请先设置按键布局。");
         Commit(delegate {
             var p = Require(id);
-            map.Write(Folder(p.Id), landscape);
+            SaveMap(p.Id, landscape, map);
             Activate(p);
         });
     }
 
     internal static void SaveCurrent(bool landscape, GameMap map)
     {
-        Commit(delegate { map.Write(Folder(Require(Current().Id).Id), landscape); });
+        Commit(delegate { SaveMap(Require(Current().Id).Id, landscape, map); });
     }
 }

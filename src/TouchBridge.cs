@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -74,7 +73,7 @@ public sealed class TouchBridge : IDisposable
         "{\"id\":1,\"command\":\"updateTimeBase\"}\n" +
         "{\"id\":1,\"command\":\"inject\",\"events\":[";
     private const string FrameEnd = ",0,0,0]}\n"; // SYN_REPORT
-    private const int SlotCount = 10;
+    internal const int SlotCount = 10;
     private struct Contact
     {
         public int X, Y, TrackingId; // ID 0 is reserved for an inactive slot.
@@ -87,12 +86,12 @@ public sealed class TouchBridge : IDisposable
     private readonly List<int> order = new List<int>(SlotCount);
     private int lastId;
     private readonly Action<string> output;
-    private readonly BlockingCollection<string> frames;
+    private readonly TouchFrames frames;
     private readonly Process process;
     private readonly Thread writer;
     private readonly Stream input;
     private readonly Encoding utf8 = new UTF8Encoding(false);
-    private volatile bool failed;
+    private long writingAt;
     private bool disposed;
 
     // Synchronous test sink. Never creates a process, writer or transport.
@@ -103,14 +102,20 @@ public sealed class TouchBridge : IDisposable
         output(Registration + "\n");
     }
 
+    // Test a stalled consumer with the production queue and no adb process.
+    internal TouchBridge(TouchFrames frames)
+    {
+        this.frames = frames;
+        Emit(Registration + "\n");
+    }
+
     public TouchBridge(string serial)
     {
         if (String.IsNullOrWhiteSpace(serial) || serial.IndexOfAny(new[] { '"', '\\', '\r', '\n', '\0' }) >= 0)
             throw new ArgumentException("Invalid adb serial.", "serial");
 
         process = new Process();
-        frames = new BlockingCollection<string>();
-        output = frames.Add;
+        frames = new TouchFrames();
         process.StartInfo = new ProcessStartInfo(Adb, "-s \"" + serial + "\" shell -T \"" + registration.Command + "\"")
         {
             UseShellExecute = false,
@@ -135,15 +140,14 @@ public sealed class TouchBridge : IDisposable
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             input = process.StandardInput.BaseStream;
-            frames.Add(Registration + "\n");
+            Emit(Registration + "\n");
             writer = new Thread(WriteLoop) { IsBackground = true, Name = "TouchBridge" };
             writer.Start();
         }
         catch
         {
             if (input != null) input.Dispose();
-            CloseProcess();
-            frames.Dispose();
+            CloseProcess(true);
             throw;
         }
     }
@@ -155,7 +159,19 @@ public sealed class TouchBridge : IDisposable
 
     public bool Alive
     {
-        get { lock (gate) return !disposed && !failed && (process == null || !process.HasExited); }
+        get
+        {
+            lock (gate)
+            {
+                // The overlay polls Alive even when no more input arrives. A blocked
+                // pipe can otherwise hold a DOWN indefinitely with just one pending UP.
+                long now = Stopwatch.GetTimestamp();
+                long started = Volatile.Read(ref writingAt);
+                if (started != 0 && now - started >= 2 * Stopwatch.Frequency)
+                    Stop(true);
+                return !disposed && (process == null || !process.HasExited);
+            }
+        }
     }
 
     internal bool WaitUntilReady()
@@ -163,8 +179,14 @@ public sealed class TouchBridge : IDisposable
         if (process == null) return Alive;
         if (registration.Wait(1500) && Alive) return true;
         // Do not keep a partially registered device alongside basic mouse mode.
-        Dispose();
+        Stop(true);
         return false;
+    }
+
+    private void Emit(string frame, int moveSlot = -1)
+    {
+        if (frames == null) output(frame);
+        else if (!frames.TryAdd(frame, moveSlot)) Stop(true);
     }
 
     private void Send(string message)
@@ -180,14 +202,18 @@ public sealed class TouchBridge : IDisposable
         {
             using (input)
             {
-                foreach (string frame in frames.GetConsumingEnumerable())
+                string frame;
+                while ((frame = frames.Take()) != null)
+                {
+                    Volatile.Write(ref writingAt, Stopwatch.GetTimestamp());
                     Send(frame);
+                    Volatile.Write(ref writingAt, 0);
+                }
             }
         }
         catch (Exception ex)
         {
-            failed = true;
-            registration.End();
+            Stop(true);
             Trace.WriteLine("TouchBridge: " + ex.Message);
         }
     }
@@ -234,7 +260,7 @@ public sealed class TouchBridge : IDisposable
         if (start) frame.AppendFormat(CultureInfo.InvariantCulture, ",3,57,{0}", contacts[slot].TrackingId);
         frame.AppendFormat(CultureInfo.InvariantCulture, ",3,53,{0},3,54,{1}", x, y);
         if (slot == order[0]) LegacyPosition(frame, contacts[slot]);
-        output(frame.Append(FrameEnd).ToString());
+        Emit(frame.Append(FrameEnd).ToString(), start ? -1 : slot);
     }
 
     public void Down(int x, int y) { Down(0, x, y); }
@@ -248,7 +274,11 @@ public sealed class TouchBridge : IDisposable
         {
             if (!Alive) return;
             // Repeated Down starts a new contact without resetting any other finger.
-            if (contacts[slot].TrackingId != 0) Up(slot);
+            if (contacts[slot].TrackingId != 0)
+            {
+                Up(slot);
+                if (disposed) return;
+            }
             Position(slot, x, y, true);
         }
     }
@@ -277,7 +307,7 @@ public sealed class TouchBridge : IDisposable
             if (order.Count == 0) frame.Append("1,330,0,1,325,0,");
             frame.AppendFormat(CultureInfo.InvariantCulture, "3,47,{0},3,57,-1", slot);
             if (wasPrimary && order.Count > 0) LegacyPosition(frame, contacts[order[0]]);
-            output(frame.Append(FrameEnd).ToString());
+            Emit(frame.Append(FrameEnd).ToString());
         }
     }
 
@@ -295,19 +325,39 @@ public sealed class TouchBridge : IDisposable
                 contacts[slot] = new Contact();
             }
             order.Clear();
-            if (Alive) output(frame.Append(FrameEnd).ToString());
+            if (Alive) Emit(frame.Append(FrameEnd).ToString());
         }
     }
 
-    private void CloseProcess()
+    private void CloseProcess(bool abort)
     {
         try
         {
-            if (!process.WaitForExit(450)) process.Kill();
+            if (abort || !process.WaitForExit(450)) process.Kill();
         }
         catch (InvalidOperationException) { }
         catch (System.ComponentModel.Win32Exception ex) { Trace.WriteLine(ex.Message); }
         finally { process.Dispose(); }
+    }
+
+    private void Stop(bool abort)
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed = true;
+            registration.End();
+            if (frames != null) frames.Complete(abort);
+            if (process == null) return;
+        }
+        // Give normal shutdown a bounded chance to deliver UP and EOF. On failure
+        // tear down only this adb shell so Android removes its virtual touch device.
+        // A short-lived foreground worker finishes cleanup even as the UI exits.
+        new Thread(delegate()
+        {
+            if (!abort) writer.Join(350);
+            CloseProcess(abort);
+        }) { Name = "TouchBridge.Close" }.Start();
     }
 
     public void Dispose()
@@ -316,14 +366,7 @@ public sealed class TouchBridge : IDisposable
         {
             if (disposed) return;
             ReleaseAll();
-            disposed = true;
-            registration.End();
-            if (process == null) return;
-            frames.CompleteAdding();
+            Stop(false);
         }
-        // Let the writer send the final UP and signal EOF before terminating a stalled client.
-        writer.Join(350);
-        CloseProcess();
-        if (writer.Join(150)) frames.Dispose();
     }
 }

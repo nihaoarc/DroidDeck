@@ -131,9 +131,10 @@ internal static class PhoneFilesTests
         Console.WriteLine("PASS recycle cancelled downloads, warn on unavailable bin, protect replaced files");
 
         answer = "-rw-rw---- 5 .DroidDeck-123456789abcdef0123456789abcdef0.part\0-rw-rw---- 6 regular.part\0" +
+            "-rw-rw---- 5 .trashed-1800720947-.DroidDeck-123456789abcdef0123456789abcdef0.part\0" +
             "drwxrwx--- 4096 .DroidDeck-incoming\0";
         var inbox = phone.List(PhoneFiles.Inbox, token);
-        Check(inbox.Count == 1 && inbox[0].Name == "regular.part" && phone.List(PhoneFiles.Root, token).Count == 3,
+        Check(inbox.Count == 1 && inbox[0].Name == "regular.part" && phone.List(PhoneFiles.Root, token).Count == 4,
             "only hide DroidDeck upload remnants in its own inbox");
 
         log.Clear();
@@ -194,12 +195,46 @@ internal static class PhoneFilesTests
             if (stream != null || args.Contains(" push ")) throw new IOException("offline");
             return "mv";
         }, Recycle);
-        Reject(delegate { broken.Send(local, token); });
-        Check(log.Count == 2 && log[1].Contains(" push "), "no publication after failed push");
+        try { broken.Send(local, token); throw new Exception("broken push succeeded"); }
+        catch (InvalidOperationException ex)
+        {
+            Check(PhoneFiles.PartialWarning(ex).Contains(PhoneFiles.Inbox + "/.DroidDeck-"),
+                "recycle failure must report the exact upload path");
+        }
+        Check(log.Count == 3 && log[1].Contains(" push ") && log[2].Contains("is_trashed:i:1") &&
+            !log[2].Contains("mv -n"), "no publication after failed push");
         item.Name = "unfinished.bin";
         Reject(delegate { broken.Receive(PhoneFiles.Root, item, dir, token); });
         Check(!File.Exists(Path.Combine(dir, item.Name)) && File.ReadAllText(original) == "original",
             "disconnect never exposes truncated download");
         Console.WriteLine("PASS disconnected transfers, partial file filtering and preservation of originals");
+
+        foreach (string result in new[] { "trashed", "absent", "unsupported", "offline" })
+        using (var stop = new CancellationTokenSource())
+        {
+            log.Clear();
+            var cancelled = new PhoneFiles(Serial, delegate(string args, Stream stream, int timeout, CancellationToken t) {
+                log.Add(args);
+                if (args.Contains("supports mv")) return "mv";
+                if (args.Contains(" push ")) { stop.Cancel(); t.ThrowIfCancellationRequested(); }
+                Check(!t.IsCancellationRequested && timeout <= 8000, "independent, bounded cleanup");
+                if (result == "offline") throw new IOException();
+                return result;
+            });
+            try { cancelled.Send(local, stop.Token); throw new Exception("expected upload cancellation"); }
+            catch (OperationCanceledException ex)
+            {
+                Check(log.Count == 3, "cancelled push cannot publish");
+                string partial = log[1].Substring(log[1].LastIndexOf('/') + 1);
+                string cleanup = log[2];
+                Check(cleanup.Contains("t=" + partial + ";") && cleanup.Contains("identity") &&
+                    cleanup.Contains("! -L $t") && cleanup.Contains("is_trashed:i:1") &&
+                    cleanup.Contains("_data=") && !cleanup.Contains("rm ") && !cleanup.Contains("delete ") &&
+                    !cleanup.Contains("相册") && !cleanup.Contains("mv -n"), "recycle this temporary upload only");
+                bool warning = result != "trashed" && result != "absent";
+                Check(PhoneFiles.PartialWarning(ex).Contains(partial) == warning, "warn on unconfirmed recycle only");
+            }
+        }
+        Console.WriteLine("PASS cancelled uploads, scoped phone recycle, offline and unavailable trash");
     }
 }

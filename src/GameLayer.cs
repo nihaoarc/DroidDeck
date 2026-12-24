@@ -67,14 +67,17 @@ public sealed partial class ScreenLayer {
         if(gameKeys!=null)gameKeys.Cancel();
         EndTouch();
     }
-    void RefreshGame(){
+    void RefreshGame(bool force=false){
         int angle=Angle, video=Program.Video;
-        if(angle==gameRotation&&lastVideo==video)return;
+        if(!force&&angle==gameRotation&&lastVideo==video)return;
+        bool landscape=DeviceScreen.Landscape(angle);
+        var next=GameMap.Load(landscape);
+        var keys=touch==null?null:new GamePad(touch,next,angle);
         CancelInput();
+        activeMap=next;gameKeys=keys;
         lastVideo=video;gameRotation=angle;
-        activeMap=GameMap.Load(Landscape);
-        gameKeys=touch==null?null:new GamePad(touch,activeMap,angle);
-        if(editor!=null)editor.Orientation(Landscape);
+        if(editor!=null)editor.Orientation(landscape);
+        if(toolMenu.IsOpen)UpdateButtons();
         DrawMap();
     }
     void SetFocusMode(bool enabled,bool focus=true){
@@ -95,9 +98,8 @@ public sealed partial class ScreenLayer {
     }
     void Toggle(bool enable,bool focus=true){
         if(touch==null||editor!=null||closed)return;
-        CancelInput();
+        RefreshGame(true);
         inGame=enable;
-        RefreshGame();
         SetFocusMode(Playing,focus);
         UpdateButtons();
     }
@@ -112,9 +114,8 @@ public sealed partial class ScreenLayer {
     void OpenEditor(){
         if(touch==null)return;
         if(editor!=null){editor.Activate();return;}
-        CancelInput();
-        RefreshGame();
-        var ed=new KeyEditor(activeMap,Landscape);
+        RefreshGame(true);
+        var ed=new KeyEditor(activeMap,DeviceScreen.Landscape(gameRotation));
         editor=ed;
         ed.RenderMap=DrawMap;
         SetFocusMode(false);

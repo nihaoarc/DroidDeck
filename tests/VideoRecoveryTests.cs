@@ -24,7 +24,15 @@ internal static class VideoRecoveryTests
         Check(!recovery.Stalled(76200,73500,71000,live,true,true,true), "network jitter grace");
         Check(!recovery.Stalled(76400,73500,71000,live,true,false,false), "defer while busy");
         Check(recovery.Stalled(76500,73500,71000,live,true,true,false), "confirmed stall");
-        Console.WriteLine("PASS no forced refresh on wake, static frames, input, jitter and busy guards");
+        Console.WriteLine("PASS static frames, input, jitter and busy guards for stall recovery");
+        var pulse = new VideoRecovery();
+        pulse.Begin(3000,1,0,true);
+        Check(pulse.Silent && pulse.Pending && pulse.Progress(3200,true,2,1)=="已恢复" &&
+            pulse.CanBegin(3250,false), "routine wake does not suppress genuine stall recovery");
+        pulse.Begin(5100,2,1,true);
+        Check(pulse.Progress(5500,true,3,2)=="已恢复" && pulse.Silent, "a new cycle bypasses stall cooldown");
+        pulse.Begin(6000,3,2);
+        Check(!pulse.Silent && pulse.Pending, "manual result visible after a silent wake");
 
         recovery.Begin(76500,1,0);
         Check(!recovery.CanBegin(76600,true) && recovery.Progress(76900,true,2,0)==null, "rotation alone");

@@ -18,6 +18,7 @@ internal sealed class PhoneFiles
     const int ControlTimeout = 20000, FileTimeout = 1800000;
     const string ConnectionError = "文件操作失败，请检查手机连接、存储权限和剩余空间。";
     const string PartialPath = "DroidDeck.PartialPath";
+    const int TrashTimeout = 7500;
     readonly string target;
     readonly Func<string, Stream, int, CancellationToken, string> run;
     readonly Func<string, bool> recycle;
@@ -152,7 +153,8 @@ internal sealed class PhoneFiles
                 !Int64.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out size) ||
                 !Valid(parts[2])) continue;
             bool directory = row[0] == 'd';
-            if (folder == Inbox && (directory ? parts[2] == Incoming : IsPartial(parts[2]))) continue;
+            if (folder == Inbox && (directory ? parts[2] == Incoming : IsPartial(parts[2]) ||
+                Regex.IsMatch(parts[2], @"\A\.trashed-[0-9]+-\.DroidDeck-[a-f0-9]{32}\.part\z"))) continue;
             entries.Add(new Entry { Name = parts[2], IsDirectory = directory, Size = directory ? 0 : size });
         }
         entries.Sort(delegate(Entry a, Entry b) {
@@ -191,7 +193,37 @@ internal sealed class PhoneFiles
     internal static string PartialWarning(Exception error)
     {
         string path = error.Data[PartialPath] as string;
-        return path == null ? "" : "\n临时文件未能移入回收站，请检查 " + path;
+        return path == null ? "" : "\n未能确认临时文件已回收，请检查 " + path;
+    }
+
+    // Only the random, preflighted staging name of this upload is eligible.
+    // MediaStore trash is reversible. Never fall back to unlink or sweep a directory.
+    void RecycleUpload(string temp, long limit, Exception error)
+    {
+        try
+        {
+            if (!IsPartial(temp)) return;
+            string script = Enter(Inbox) + "t=" + temp + "; " +
+                "[ ! -L $t ] || exit 1; if [ ! -e $t ]; then printf absent; exit 0; fi; " +
+                "identity() { [ ! -L $t ] && [ -f $t ] && stat -c '%d:%i:%s' $t; }; " +
+                "before=$(identity) || exit 1; [ \"$(stat -c %s $t)\" -le " +
+                limit.ToString(CultureInfo.InvariantCulture) + " ] || exit 1; " +
+                "p=$(readlink -f $t) || exit 1; " +
+                "printf '%s\\n' \"$p\" | grep -qE '^/storage/emulated/[0-9]+/Download/DroidDeck/\\.DroidDeck-[0-9a-f]{32}\\.part$' || exit 1; " +
+                "u=content://media/external_primary/file; " +
+                "content call --uri content://media --method scan_file --arg \"$p\" >/dev/null 2>&1; " +
+                "filter=\"_data='$p' AND is_trashed=0\"; " +
+                "row=$(content query --uri $u --projection _id --where \"$filter\" 2>/dev/null); " +
+                "id=$(printf '%s' \"$row\" | sed -n 's/^Row: 0 _id=\\([0-9][0-9]*\\)$/\\1/p'); " +
+                "[ -n \"$id\" ] && [ \"$row\" = \"Row: 0 _id=$id\" ] && [ \"$(identity)\" = \"$before\" ] || exit 1; " +
+                "content update --uri $u/$id --bind is_trashed:i:1 --where \"$filter\" >/dev/null 2>&1; " +
+                "[ ! -e $t ] && [ ! -L $t ] && " +
+                "content query --uri $u/$id --projection is_trashed 2>/dev/null | grep -q '^Row: 0 is_trashed=1$' && printf trashed";
+            string result = run(target + Shell(script), null, TrashTimeout, CancellationToken.None);
+            if (result == "trashed" || result == "absent") return;
+        }
+        catch (Exception) { } // Keep the original cancellation or transfer failure.
+        error.Data[PartialPath] = Inbox + "/" + temp;
     }
 
     string SelectMove(string temp, CancellationToken token, out bool staged)
@@ -251,12 +283,17 @@ internal sealed class PhoneFiles
             {
                 bool staged;
                 string move = SelectMove(temp, token, out staged);
-                Execute("push \"" + file.FullName + "\" " + Inbox + "/" + temp, token, null, true);
-                // Publish only a complete upload. Do the collision loop on the phone in one round trip.
-                string publish = Publish(temp, stem, ext, source.Length, move, staged);
-                string name = Execute(Shell(publish), token);
-                if (!Valid(name)) throw new InvalidOperationException("无法确认手机上的文件名，请刷新接收目录。");
-                return Inbox + "/" + name;
+                long size = source.Length;
+                try
+                {
+                    Execute("push \"" + file.FullName + "\" " + Inbox + "/" + temp, token, null, true);
+                    // Publish only a complete upload. Do the collision loop on the phone in one round trip.
+                    string publish = Publish(temp, stem, ext, size, move, staged);
+                    string name = Execute(Shell(publish), token);
+                    if (!Valid(name)) throw new InvalidOperationException("无法确认手机上的文件名，请刷新接收目录。");
+                    return Inbox + "/" + name;
+                }
+                catch (Exception ex) { RecycleUpload(temp, size, ex); throw; }
             }
         }
         catch (OperationCanceledException) { throw; }
@@ -281,6 +318,10 @@ internal sealed class PhoneFiles
             string dir = Path.GetFullPath(localFolder);
             if (!Directory.Exists(dir)) throw new InvalidOperationException("请选择电脑上的保存目录。");
             string temp = Path.Combine(dir, PartialName()), ext;
+            if (temp.Length >= 260)
+                temp = Path.Combine(dir, ".dd-" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".part");
+            if (temp.Length >= 260)
+                throw new InvalidOperationException("保存目录路径太长，请选择层级更浅的文件夹。");
             string stem = Stem(WindowsName(file.Name), 251 - dir.Length, false, out ext);
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {

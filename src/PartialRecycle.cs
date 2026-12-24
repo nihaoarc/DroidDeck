@@ -77,13 +77,21 @@ internal sealed class PartialRecycle
         Guid shell = typeof(IShellItem).GUID, transfer = typeof(ITransferSource).GUID;
         var binId = new Guid("B7534046-3ECB-4C18-BE4E-64CD4CB7D6AC");
         var handler = new Guid("D5E346A1-F753-4932-B403-4574800E2498");
-        IShellItem folder, item, bin, result;
-        ITransferSource source;
-        SHCreateItemFromParsingName(Path.GetDirectoryName(path), IntPtr.Zero, ref shell, out folder);
-        SHCreateItemFromParsingName(path, IntPtr.Zero, ref shell, out item);
-        SHGetKnownFolderItem(ref binId, 0, IntPtr.Zero, ref shell, out bin);
-        folder.BindToHandler(IntPtr.Zero, ref handler, ref transfer, out source);
-        source.RecycleItem(item, bin, 0, out result);
-        return result != null && !File.Exists(path);
+        IShellItem folder = null, item = null, bin = null, result = null;
+        ITransferSource source = null;
+        try
+        {
+            SHCreateItemFromParsingName(Path.GetDirectoryName(path), IntPtr.Zero, ref shell, out folder);
+            SHCreateItemFromParsingName(path, IntPtr.Zero, ref shell, out item);
+            SHGetKnownFolderItem(ref binId, 0, IntPtr.Zero, ref shell, out bin);
+            folder.BindToHandler(IntPtr.Zero, ref handler, ref transfer, out source);
+            source.RecycleItem(item, bin, 0, out result);
+            return result != null && !File.Exists(path);
+        }
+        finally
+        {
+            foreach (var obj in new object[] { result, source, bin, item, folder })
+                if (obj != null && Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj);
+        }
     }
 }

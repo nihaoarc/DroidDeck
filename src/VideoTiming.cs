@@ -29,7 +29,8 @@ internal sealed class VideoTiming
         if (data == null || count < 0 || count > data.Length) { Stop(); return; }
         int offset = Math.Min(skipName, count);
         skipName -= offset;
-        int completed = 0, delay = 0;
+        int completed = 0;
+        long previousMs = lastFrameMs, completedPtsUs = -1;
         while (offset < count)
         {
             if (remaining > 0)
@@ -40,7 +41,7 @@ internal sealed class VideoTiming
                 if (remaining == 0 && ptsUs >= 0)
                 {
                     ++completed;
-                    delay = Pace(nowMs);
+                    completedPtsUs = ptsUs;
                     Volatile.Write(ref lastFrameMs, nowMs);
                     Interlocked.Increment(ref frames);
                     Volatile.Write(ref readySession, sessions);
@@ -58,9 +59,20 @@ internal sealed class VideoTiming
                 if (!ReadHeader()) { Stop(); return; }
             }
         }
-        // Only pace a single completed frame. Never hold a backlog to smooth it.
-        if (completed == 1 && filled == 0 && remaining == 0 && previousPtsUs >= 0)
-            delayMs = delay;
+        // A new session without a complete frame must keep its fresh baseline.
+        if (completed == 0 || readySession != sessions) return;
+        // A batch provides no individual arrival times. Anchor on its last
+        // completed frame without scoring artificial zero-length intervals.
+        long elapsed = nowMs - previousMs;
+        if (completed > 1)
+        {
+            if (elapsed < 0 || elapsed > 180) ResetPacing();
+            previousPtsUs = completedPtsUs;
+            previousLateMs = 0;
+            return;
+        }
+        int delay = Pace(completedPtsUs, elapsed);
+        if (filled == 0 && remaining == 0) delayMs = delay;
     }
 
     uint Word(int index)
@@ -108,12 +120,11 @@ internal sealed class VideoTiming
         jittery = false;
     }
 
-    int Pace(long nowMs)
+    int Pace(long completedPtsUs, long elapsed)
     {
-        long sourceUs = ptsUs - previousPtsUs;
-        long elapsed = nowMs - lastFrameMs;
+        long sourceUs = completedPtsUs - previousPtsUs;
         bool first = previousPtsUs < 0;
-        previousPtsUs = ptsUs;
+        previousPtsUs = completedPtsUs;
         // Long pauses, idle repeats and timestamp discontinuities start a new baseline.
         if (first || sourceUs < 4000 || sourceUs > 65000 || elapsed < 0 || elapsed > 180)
         {

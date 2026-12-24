@@ -73,19 +73,21 @@ internal sealed class ViewerRelay : IDisposable
 
     TcpClient Track(TcpClient client)
     {
+        try { client.NoDelay = true; }
+        catch { client.Close(); throw; }
         lock (clients)
         {
             if (disposed) { client.Close(); throw new ObjectDisposedException("ViewerRelay"); }
             clients.Add(client);
         }
-        client.NoDelay = true;
         return client;
     }
 
     TcpClient OpenForward()
     {
         var client = Track(new TcpClient(AddressFamily.InterNetwork));
-        client.Connect(IPAddress.Loopback, adbPort);
+        try { client.Connect(IPAddress.Loopback, adbPort); }
+        catch { Drop(client); throw; }
         return client;
     }
 
@@ -93,7 +95,15 @@ internal sealed class ViewerRelay : IDisposable
     {
         while (true)
         {
-            var client = Track(listener.AcceptTcpClient());
+            TcpClient client;
+            try { client = Track(listener.AcceptTcpClient()); }
+            catch (SocketException ex)
+            {
+                // A queued peer can disappear before Accept or NoDelay.
+                if (ex.SocketErrorCode == SocketError.ConnectionReset ||
+                    ex.SocketErrorCode == SocketError.ConnectionAborted) continue;
+                throw;
+            }
             if (IsViewerSocket(client.Client, pid)) return client;
             Drop(client);
         }
@@ -135,12 +145,43 @@ internal sealed class ViewerRelay : IDisposable
         listener.Stop();
         controlPhone.SendTimeout = 3000;
         control = controlPhone.GetStream();
-        StartWorker(delegate { Copy(audioPhone, audio, false); });
+        StartWorker(delegate { ForwardAudio(audioPhone, audio); });
         // Control EOF ends the session in either direction. On viewer exit
         // the Android controller needs EOF even when all media is idle.
         StartWorker(delegate { Copy(controlPhone, commands, false); Dispose(); });
         StartWorker(delegate { ForwardControl(commands.GetStream()); Dispose(); });
         Copy(fromPhone, video, true);
+    }
+
+    void ForwardAudio(TcpClient source, TcpClient destination)
+    {
+        // Only codec ID 0 disables audio in scrcpy 5.1. Forward each header
+        // fragment immediately and keep normal failure handling until all
+        // four bytes have reached the viewer.
+        var input = source.GetStream();
+        var output = destination.GetStream();
+        byte[] codec = new byte[4];
+        int sent = 0;
+        while (sent < codec.Length)
+        {
+            int count = input.Read(codec, sent, codec.Length - sent);
+            if (count == 0) { destination.Client.Shutdown(SocketShutdown.Send); return; }
+            output.Write(codec, sent, count);
+            sent += count;
+        }
+        if (BitConverter.ToInt32(codec, 0) != 0)
+        {
+            Copy(source, destination, false);
+            return;
+        }
+
+        // The audio demuxer has no more work after the disable marker.
+        // A late socket reset here must not tear down video and control.
+        try { Copy(source, destination, false); }
+        catch (IOException) { }
+        catch (SocketException) { }
+        catch (ObjectDisposedException) { }
+        finally { Drop(source); Drop(destination); }
     }
 
     void Copy(TcpClient source, TcpClient destination, bool video)
@@ -229,8 +270,17 @@ internal sealed class ViewerRelay : IDisposable
 
     internal static bool IsViewerSocket(Socket accepted, int expectedPid)
     {
-        var peer = (IPEndPoint)accepted.RemoteEndPoint;
-        var local = (IPEndPoint)accepted.LocalEndPoint;
+        if (accepted == null) return false;
+        IPEndPoint peer, local;
+        try
+        {
+            peer = accepted.RemoteEndPoint as IPEndPoint;
+            local = accepted.LocalEndPoint as IPEndPoint;
+            if (peer == null || local == null) return false;
+            if (accepted.Poll(0, SelectMode.SelectRead) && accepted.Available == 0) return false;
+        }
+        catch (SocketException) { return false; }
+        catch (ObjectDisposedException) { return false; }
         if (!IPAddress.Loopback.Equals(peer.Address) || !IPAddress.Loopback.Equals(local.Address)) return false;
         int size = 0;
         GetExtendedTcpTable(IntPtr.Zero, ref size, false, 2, 5, 0);

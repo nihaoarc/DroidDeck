@@ -40,6 +40,10 @@ internal sealed class PhoneProbe : IDisposable
     // asks the same shell to collect orientation as well.
     private const string Command =
         "echo ready; while read line; do echo pong; read line || break; " +
+        // Only read the primary panel. The virtual mirroring display may stay
+        // on while the actual screen is off or showing its always-on display.
+        "cmd display get-displays 2>/dev/null | grep -m1 -E '^[[:space:]]*Display id 0:' " +
+        "| grep -oE ' state [A-Z_]+' | head -1; " +
         "dumpsys power 2>/dev/null | grep -E '^[[:space:]]*(mWakefulness|mLastWakeTime|mLastSleepTime)='; " +
         "dumpsys window policy 2>/dev/null | grep -E -A 5 '^[[:space:]]*(Keyguard(ServiceDelegate|StateMonitor):?[[:space:]]*$|" +
         "(mKeyguardShowing|mShowingLockscreen|isStatusBarKeyguard)=)'; " +
@@ -129,6 +133,8 @@ internal sealed class PhoneProbe : IDisposable
         // Some ROMs append a second numeric mWakefulness value.
         string state = Regex.Match(text, @"(?m)^[ \t]*mWakefulness=(Awake|Asleep|Dozing)(?=\s|$)").Groups[1].Value;
         bool? awake = state.Length == 0 ? (bool?)null : state == "Awake";
+        var panel = Regex.Match(text, @"(?m)^ state (ON|OFF|DOZE|DOZE_SUSPEND|ON_SUSPEND|SUSPEND|VR)\r?$");
+        if (panel.Success) awake = panel.Groups[1].Value == "ON" || panel.Groups[1].Value == "VR";
         var display = Regex.Match(text, @"(?m)^[ \t]*(?:Viewport INTERNAL:|SurfaceOrientation:|mCurrentOrientation=)[^\r\n]*");
         return new Sample(sequence, milliseconds, awake, Keyguard(text), Uptime(text, "mLastWakeTime"),
             Uptime(text, "mLastSleepTime"), Program.ParseRotation(display.Value));
@@ -136,13 +142,17 @@ internal sealed class PhoneProbe : IDisposable
 
     private void Run()
     {
+        int delay = 2000;
         try
         {
             while (!stop.IsCancellationRequested)
             {
+                long before = sequence;
                 try { MonitorPhone(); }
                 catch (Exception) { latest = null; } // An unavailable probe must not end mirroring.
-                if (stop.Token.WaitHandle.WaitOne(2000)) break;
+                if (before != sequence) delay = 2000;
+                if (stop.Token.WaitHandle.WaitOne(delay)) break;
+                delay = Math.Min(30000, delay * 2);
             }
         }
         finally { lock (gate) stop.Dispose(); }
@@ -214,7 +224,7 @@ internal sealed class PhoneProbe : IDisposable
                     timeout.CancelAfter(Timeout.Infinite);
                     if (timeout.IsCancellationRequested) throw new IOException();
                     latest = Parse(++sequence, milliseconds, fields.ToString());
-                    int period = latest.Awake == false ? 1800 : 1000;
+                    int period = latest.Awake == false ? 500 : 1000;
                     if (rotate)
                     {
                         rotationRetry = 0;

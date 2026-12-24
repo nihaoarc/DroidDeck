@@ -32,6 +32,8 @@ internal static class StreamStatsTests
         Expect(stats, null, "unrelated messages do not extend sample lifetime");
         stats.OnLine("INFO: 32 fps");
         Expect(stats, 32, "resume after missing samples");
+        stats.OnLine("[server] INFO: Video capture reset");
+        Expect(stats, null, "reset acknowledgement clears stale FPS");
         stats.Reset();
         Expect(stats, null, "clear on refresh");
         stats.OnLine("INFO: 101 fps\rINFO: FPS counter stopped");

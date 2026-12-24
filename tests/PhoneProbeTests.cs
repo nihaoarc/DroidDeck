@@ -23,6 +23,12 @@ internal static class PhoneProbeTests
             Check(idle.Awake == false && idle.Locked == true && idle.LastWake == null, state);
         }
         Console.WriteLine("PASS wake, doze, keyguard and 64-bit phone timestamps");
+        Check(PhoneProbe.Parse(1, 4, power + " state OFF\r\n").Awake == false &&
+            PhoneProbe.Parse(2, 4, power + " state DOZE_SUSPEND\n").Awake == false &&
+            PhoneProbe.Parse(3, 4, " state ON\n" + keyguard + "true\n").Awake == true &&
+            PhoneProbe.Parse(4, 4, " state UNKNOWN\n" + power).Awake == true &&
+            PhoneProbe.Parse(5, 4, "mWakefulness=Dozing\n state ON\n").Awake == true, "physical screen signal and fallback");
+        Console.WriteLine("PASS primary screen on, off and ambient mode independently of keyguard");
 
         string other = "    NotificationPanel:\n      showing=true\n";
         Check(PhoneProbe.Parse(1, 4, other + keyguard + "false\n" + other + "mKeyguardShowing=true\n").Locked == false,

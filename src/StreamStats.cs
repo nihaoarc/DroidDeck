@@ -46,7 +46,7 @@ internal sealed class StreamStats
                 item = item.Trim();
                 if (item == "[server] INFO: Video capture reset")
                 {
-                    lock (gate) ++resets;
+                    lock (gate) { ++resets; fps = null; }
                     continue;
                 }
                 if (item == "INFO: FPS counter stopped" || item == "INFO: FPS counter started")

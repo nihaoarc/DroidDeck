@@ -72,16 +72,17 @@ public sealed partial class ScreenLayer
         RequestRecovery(true);
     }
 
-    void RequestRecovery(bool manual)
+    void RequestRecovery(bool manual, bool onWake = false)
     {
-        if (relay == null || !relay.Connected) { ReportRecovery("连接中断"); return; }
+        if (relay == null || !relay.Connected) { if (!onWake) ReportRecovery("连接中断"); return; }
         long now = relay.Now;
-        if (!recovery.CanBegin(now, manual)) return;
+        if (!onWake && !recovery.CanBegin(now, manual)) return;
         long session = relay.Video.Sessions;
         int resets = stream.ResetCount;
-        if (!relay.RequestReset()) { ReportRecovery("请稍后重试"); return; }
-        recovery.Begin(now, session, resets);
-        ReportRecovery("恢复中…");
+        if (!relay.RequestReset()) { if (!onWake) ReportRecovery("请稍后重试"); return; }
+        recovery.Begin(now, session, resets, onWake);
+        if (!onWake) ReportRecovery("恢复中…");
+        else if (statusUntil != 0) { statusUntil = 0; ShowRecoveryStatus(null); }
     }
 
     void CheckSession()
@@ -100,15 +101,17 @@ public sealed partial class ScreenLayer
         }
         bool wasInactive = wake.Inactive;
         var sample = probe.Latest;
-        wake.Observe(sample);
-        if (wake.Inactive && !wasInactive) CancelInput();
+        bool screenOn = wake.Observe(sample);
+        if (wake.Inactive && !wasInactive) { navigation.Cancel(); CancelInput(); }
         if (toolMenu.IsOpen) UpdateReadings();
-        // Unlock only establishes a fresh baseline. Never replace the viewer here.
+        // Reset video on the screen-on edge. Unlocking later never sends a
+        // second reset. Do not touch focus, window state, tools or input here.
         long now = relay.Now;
+        if (screenOn && !closed && !Failed && RestartWith == null) RequestRecovery(false, true);
         if (wake.Take(true)) recovery.ForgetMotion(now);
         var video = relay.Video;
         string status = recovery.Progress(now, relay.Connected, video.ReadySession, stream.ResetCount);
-        if (status != null) ReportRecovery(status);
+        if (status != null && !recovery.Silent) ReportRecovery(status);
         else if (statusUntil != 0 && stamp.ElapsedMilliseconds >= statusUntil)
         {
             statusUntil = 0;

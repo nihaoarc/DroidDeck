@@ -69,6 +69,38 @@ internal static class VideoTimingTests
         Check(t.ReadySession == 2 && t.Frames == 2 && t.LastFrameMs == 25, "new encoder ready");
         Console.WriteLine("PASS fragmented video, codec config, keyframes, resize and encoder readiness");
 
+        // A coalesced read has one arrival time, even if it contains many
+        // presentation timestamps. Its final frame anchors the next sample.
+        t = new VideoTiming();
+        Send(t, Join(start, Frame(0, true)), 0);
+        Send(t, Join(Frame(16000), Frame(32000), Frame(48000), Frame(64000), Frame(80000)), 80);
+        Check(t.Frames == 6 && t.LastFrameMs == 80 && !t.Jittery && t.DelayMs == 0, "five stable frames together");
+        for (int i = 1; i <= 10; ++i)
+        {
+            int ms = 80 + i * 65;
+            Send(t, Join(Frame((ms - 49) * 1000), Frame((ms - 16) * 1000)), ms - 16);
+            Send(t, Frame(ms * 1000), ms);
+            Check(!t.Jittery && t.DelayMs == 0, "mixed reads with variable source frame rate");
+        }
+        // A complete header for a later, unfinished frame must not become
+        // the baseline for the preceding batch.
+        var next = Frame(778000);
+        var batch = Join(Frame(746000), Frame(762000), next);
+        t.Feed(batch, batch.Length - 1, 762);
+        Send(t, new byte[] { next[next.Length - 1] }, 792);
+        Send(t, Frame(794000), 794);
+        Send(t, Frame(810000), 824);
+        Check(!t.Jittery, "three errors after a clean batch");
+        Send(t, Frame(826000), 826);
+        Check(t.Jittery && t.DelayMs == 12, "first single frame after batch is scored");
+        Send(t, Frame(842000), 856);
+        Send(t, Join(Frame(858000), Frame(874000)), 888);
+        Send(t, Frame(890000), 890);
+        Check(t.Jittery && t.DelayMs == 0, "batch clears stale late-frame compensation");
+        Send(t, Join(Frame(906000), Frame(922000)), 60922);
+        Check(!t.Jittery && t.DelayMs == 0, "idle gap before batch resets pacing");
+        Console.WriteLine("PASS coalesced frames preserve the last completed timestamp without inflating jitter");
+
         long now = 0, pts = (1L << 32) - 10000;
         t = new VideoTiming();
         Send(t, Join(start, Frame(pts, true)), now);

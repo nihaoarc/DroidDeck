@@ -8,6 +8,7 @@ internal sealed class VideoRecovery
     long deadline, sessionBefore;
     int resetsBefore;
     internal bool Pending { get { return deadline != 0; } }
+    internal bool Silent { get; private set; }
 
     internal void ForgetMotion(long now)
     {
@@ -43,11 +44,14 @@ internal sealed class VideoRecovery
         return !Pending && now >= (manual ? nextManual : nextAutomatic);
     }
 
-    internal void Begin(long now, long session, int resets)
+    internal void Begin(long now, long session, int resets, bool onWake = false)
     {
         ForgetMotion(now);
-        nextAutomatic = now + 30000;
-        nextManual = now + 2000;
+        Silent = onWake;
+        // Each new screen-on cycle is independent. Do not suppress a genuine
+        // post-wake stall for 30 seconds after a routine video reset.
+        if (!onWake) nextAutomatic = now + 30000;
+        nextManual = now + (onWake ? 0 : 2000);
         deadline = now + 5000;
         sessionBefore = session;
         resetsBefore = resets;

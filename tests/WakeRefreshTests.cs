@@ -14,6 +14,26 @@ internal static class WakeRefreshTests
 
     internal static void Run()
     {
+        var panel = new WakeRefresh();
+        Check(!panel.Observe(State(1,true,true,20,10)) && !panel.Observe(State(2,true,false,20,10)),
+            "starting on the lock screen and merely unlocking are not wake events");
+        Check(!panel.Observe(State(3,false,true,20,35)) && !panel.Observe(null), "screen off is not a wake");
+        var lit = State(4,true,true,45,35);
+        Check(panel.Observe(lit) && panel.Inactive && !panel.Observe(lit), "one pulse before unlocking");
+        Check(!panel.Observe(State(5,true,true,45,35)) && !panel.Observe(State(6,true,false,45,35)) &&
+            !panel.Observe(State(7,true,false,45,35)), "no pulse on continued light or unlock");
+        Check(!panel.Observe(State(8,false,true,45,50)) && panel.Observe(State(9,true,true,45,50)) &&
+            !panel.Observe(State(10,true,true,55,50)), "second wake, lagging wake timestamp");
+        Check(panel.Observe(State(11,true,false,80,70)) && !panel.Observe(State(12,true,false,80,70)),
+            "timestamp recovers a short missed dark interval once");
+        var lost = new WakeRefresh();
+        lost.Observe(State(1,false,true,100,150));
+        Check(lost.Observe(State(2,true,null,200,150)) && !lost.Observe(State(3,true,null,200,150)) &&
+            lost.Inactive, "short loss preserves the locked state");
+        lost.Observe(State(4,true,null,200,150));
+        lost.Observe(State(5,true,null,200,150));
+        Check(!lost.Inactive && lost.Take(true), "persistent missing lock flag falls back to live screen state");
+        Console.WriteLine("PASS one silent pulse per screen-on edge, before unlock, missing keyguard fallback");
         var session = new WakeRefresh();
         session.Observe(State(1, true, false, 40, 20));
         session.Observe(State(2, true, false, 40, 20));

@@ -26,7 +26,7 @@ public static class PhoneLink
         public override string ToString() { return Label; }
     }
 
-    private static string Run(string args, string input, int timeout)
+    private static string Run(string args, string input, int timeout, Func<bool> expired = null)
     {
         try
         {
@@ -41,6 +41,7 @@ public static class PhoneLink
             info.EnvironmentVariables.Remove("ADB_SERVER_SOCKET");
             info.EnvironmentVariables.Remove("ANDROID_ADB_SERVER_ADDRESS");
             info.EnvironmentVariables.Remove("ANDROID_ADB_SERVER_PORT");
+            if (expired != null && expired()) return "ADB timeout";
             using (var p = Process.Start(info))
             {
                 if (p == null) return "";
@@ -50,6 +51,11 @@ public static class PhoneLink
                 {
                     p.StandardInput.Write(input + "\n");
                     p.StandardInput.Close();
+                }
+                if (expired != null)
+                {
+                    while (!expired() && !p.WaitForExit(50)) { }
+                    timeout = 0;
                 }
                 if (!p.WaitForExit(timeout))
                 {
@@ -61,6 +67,12 @@ public static class PhoneLink
             }
         }
         catch (Exception ex) { return input == null ? "ADB: " + ex.Message : ""; }
+    }
+
+    // The viewer has its own ordered queue and deadline. Never wait on discovery.
+    internal static string Navigate(string args, Func<bool> expired)
+    {
+        return Run(args, null, 0, expired);
     }
 
     public static string Adb(string args)

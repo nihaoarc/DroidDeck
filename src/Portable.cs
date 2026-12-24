@@ -90,11 +90,23 @@ internal static class Portable
                             if (file.Length == item.Length && Digest(file) == Digest(source)) continue;
                     }
                     string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                    using (var src = item.Open())
-                    using (var dst = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        src.CopyTo(dst);
-                    if (File.Exists(path)) File.Replace(tmp, path, null);
-                    else File.Move(tmp, path);
+                    PartialRecycle pending = null;
+                    try
+                    {
+                        using (var src = item.Open())
+                        using (var dst = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            pending = new PartialRecycle(dst);
+                            src.CopyTo(dst);
+                        }
+                        if (File.Exists(path)) File.Replace(tmp, path, null);
+                        else File.Move(tmp, path);
+                    }
+                    catch
+                    {
+                        if (pending != null) pending.TryMove(PartialRecycle.Move);
+                        throw;
+                    }
                 }
             }
         }

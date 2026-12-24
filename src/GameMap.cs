@@ -17,6 +17,8 @@ public sealed class GameBind
 public sealed class GameMap
 {
     private static readonly XmlSerializer Serializer = new XmlSerializer(typeof(GameMap));
+    // Runtime ownership survives Copy(), but never goes into the layout XML.
+    internal string ProfileId, ProfileRoot;
     // Missing XML coordinates must not turn into a valid zero after FitStick.
     public double X = Double.NaN, Y = Double.NaN, Radius;
     public int[] Keys = new int[4];
@@ -166,7 +168,7 @@ public sealed class GameMap
 
     public static GameMap Load(bool landscape)
     {
-        return GameProfiles.Load(GameProfiles.CurrentId, landscape);
+        return GameProfiles.LoadCurrent(landscape);
     }
 
     public void Save(bool landscape)

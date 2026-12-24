@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 
@@ -24,7 +25,7 @@ internal static class ViewerRelayTests
         readonly TcpListener adb;
         readonly int port;
 
-        internal Session(int pid)
+        internal Session(int pid, bool startAdb = true)
         {
             try
             {
@@ -32,7 +33,7 @@ internal static class ViewerRelayTests
                 Check(args.Contains("--force-adb-forward") && args.Contains("--tunnel-host=127.0.0.1"), "loopback arguments");
                 port = Int32.Parse(Regex.Match(args, @"--tunnel-port=(\d+)").Groups[1].Value);
                 adb = new TcpListener(IPAddress.Loopback, Int32.Parse(Regex.Match(args, @"--port=(\d+)").Groups[1].Value));
-                adb.Start();
+                if (startAdb) StartAdb();
                 Relay.Start(pid);
             }
             catch { Dispose(); throw; }
@@ -63,6 +64,17 @@ internal static class ViewerRelayTests
         }
 
         internal bool Pending { get { return adb.Pending(); } }
+        internal void StartAdb() { adb.Start(); }
+
+        internal int Tracked
+        {
+            get
+            {
+                var field = typeof(ViewerRelay).GetField("clients", BindingFlags.Instance | BindingFlags.NonPublic);
+                var clients = (List<TcpClient>)field.GetValue(Relay);
+                lock (clients) return clients.Count;
+            }
+        }
 
         public void Dispose()
         {
@@ -92,6 +104,12 @@ internal static class ViewerRelayTests
         }
     }
 
+    static void Abort(TcpClient peer)
+    {
+        // TcpClient.Close() shuts down its NetworkStream gracefully.
+        peer.Client.Close(0);
+    }
+
     internal static void Run()
     {
         int pid;
@@ -101,8 +119,15 @@ internal static class ViewerRelayTests
             Closed(s.Viewer());
             Check(!s.Pending && !s.Relay.RequestReset(), "wrong PID reached the forward");
         }
-        using (var s = new Session(pid))
+        using (var s = new Session(pid, false))
         {
+            // The upstream port is not listening. Failed Connect() must
+            // release both clients before scrcpy retries on the same relay.
+            var refused = s.Viewer();
+            refused.ReceiveTimeout = 2 * TimeoutMs;
+            Closed(refused);
+            Check(s.Tracked == 0, "failed forward retained a socket");
+            s.StartAdb();
             var retry = s.Viewer();
             s.Phone().Close();
             Closed(retry);
@@ -116,12 +141,39 @@ internal static class ViewerRelayTests
             s.Relay.Dispose();
             Closed(video);
             Closed(phone);
+            Check(!ViewerRelay.IsViewerSocket(phone.Client, pid), "closed peer still accepted");
         }
+        var gone = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using (gone) Check(!ViewerRelay.IsViewerSocket(gone, pid), "missing peer endpoint");
+        Check(!ViewerRelay.IsViewerSocket(gone, pid), "disposed peer");
         Console.WriteLine("PASS loopback viewer PID, handshake retries and cancellation during setup");
 
         Stream(pid, true);
         Stream(pid, false);
-        Console.WriteLine("PASS loopback video, audio EOF, reset between whole messages and control EOF in both directions");
+        // Neither an incomplete marker nor a nonzero codec (AAC) disables audio.
+        AudioFailure(pid, 0, 0, 0);
+        AudioFailure(pid, 0, 97, 97, 99, 0, 0, 0, 0);
+        Console.WriteLine("PASS loopback video, disabled and active audio, reset between messages and control EOF");
+    }
+
+    static void AudioFailure(int pid, params byte[] data)
+    {
+        using (var s = new Session(pid))
+        {
+            var video = s.Viewer();
+            Send(s.Phone(), 0);
+            Expect(video, 0);
+            var audioPhone = s.Phone();
+            var controlPhone = s.Phone();
+            var audio = s.Viewer();
+            var control = s.Viewer();
+            Send(audioPhone, data);
+            Expect(audio, data);
+            Abort(audioPhone);
+            Closed(controlPhone);
+            Closed(control);
+            Check(!s.Relay.Connected, "active audio reset was ignored");
+        }
     }
 
     static void Stream(int pid, bool viewerCloses)
@@ -139,11 +191,14 @@ internal static class ViewerRelayTests
             var control = s.Viewer();
             Check(SpinWait.SpinUntil(() => s.Relay.Connected, TimeoutMs), "control channel timeout");
             // scrcpy reports unavailable audio with a zero codec identifier.
-            Send(audioPhone, 0, 0, 0, 0);
-            Expect(audio, 0, 0, 0, 0);
-            audioPhone.Client.Shutdown(SocketShutdown.Send);
+            Send(audioPhone, 0, 0);
+            Expect(audio, 0, 0);
+            Send(audioPhone, 0, 0);
+            Expect(audio, 0, 0);
+            if (viewerCloses) audioPhone.Client.Shutdown(SocketShutdown.Send);
+            else Abort(audioPhone);
             Closed(audio);
-            Check(s.Relay.Connected, "audio EOF ended control");
+            Check(s.Relay.Connected, "disabled audio teardown ended control");
             Send(controlPhone, 1, 0, 0, 0, 0, 0, 0, 0, 9);
             Expect(control, 1, 0, 0, 0, 0, 0, 0, 0, 9);
 
