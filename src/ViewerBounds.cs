@@ -24,7 +24,7 @@ internal sealed class ViewerBounds
         var screen = Screen.FromHandle(window);
         int dpi = (int)Native.GetDpiForWindow(window);
         if (dpi < 72) dpi = 96;
-        // The wake check can run before the next layout tick after a move.
+        // A settings change can run before the next layout tick after a move.
         Native.R rect;
         var origin = new Native.P();
         if (!zoomed && !Native.IsIconic(window) && Native.GetClientRect(window, out rect) &&

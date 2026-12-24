@@ -93,6 +93,10 @@ internal static class DeckTests
             PhoneProbeTests.Run();
             TouchReadyTests.Run();
             StreamStatsTests.Run();
+            ControlFramesTests.Run();
+            VideoTimingTests.Run();
+            ViewerRelayTests.Run();
+            VideoRecoveryTests.Run();
             WakeRefreshTests.Run();
             VideoSettingsTests.Run();
             PhoneFilesTests.Run();

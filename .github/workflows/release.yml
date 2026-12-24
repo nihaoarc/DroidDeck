@@ -15,12 +15,12 @@ concurrency:
 
 jobs:
   release:
-    # Only the v1.1.2 -> v1.1.3 release push may run without a manual dispatch.
+    # Only the v1.1.3 -> v1.1.4 release push may run without a manual dispatch.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.before == 'ae0a4caba7e56cba467bae77abc423e4801b8709' &&
-        startsWith(github.event.head_commit.message, 'DroidDeck 1.1.3: ')))
+       (github.event.before == '593a203234e02b7d70c126ba63cbe8ba19e3690e' &&
+        startsWith(github.event.head_commit.message, 'DroidDeck 1.1.4: ')))
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -57,14 +57,15 @@ jobs:
 
           在 Android 11 或更高版本手机上开启「开发者选项 → 无线调试」，用「使用二维码配对设备」扫描电脑二维码。也支持六位配对码和手动连接。
 
-          ### v1.1.3 底栏精简与唤醒修复
+          ### v1.1.4 按需恢复画面
 
-          - **精简底栏**　只保留最近任务、主页、返回和「工具」。实时 FPS 与 ADB 往返延迟移到工具菜单顶部，关闭菜单后仍会监测。
-          - **锁屏唤醒**　修复锁屏误判，兼容缺少部分电源状态的手机。最大化投屏唤醒刷新后，点击「还原」可回到原来的窗口大小。
-          - **反控与旋转**　触控设备就绪后即可开始投屏，注册失败或超时会切换到基础鼠标模式。方向检测复用常驻连接，不再占用导航按键的通信通道。
-          - **文件互传**　中断接收时尝试将本次电脑端的临时文件移入回收站。手机端增加旧版安卓的防覆盖重命名兼容处理。
+          - **正常解锁保留窗口**　手机解锁后继续投屏，保留窗口大小、最大化状态、游戏模式和触控连接。
+          - **按需恢复**　手机通信正常、连续操作后数秒仍没有新画面时，尝试重置视频采集和编码。静止画面显示 0 FPS 不会单独触发恢复。
+          - **手动恢复**　点击「工具 → 恢复画面」即可重置视频流。手机确认且收到新视频帧后，菜单会显示「已恢复」。
+          - **网络抖动**　连续出现视频帧到达时间不均时，自动小幅调整视频发送时机。
+          - **查看版本**　连接页右上角和「工具」菜单底部显示版本号。FPS 与 ADB 延迟仍在菜单顶部。
 
-          如果手机系统限制了锁屏状态读取，自动刷新可能不可用。无线调试断开时仍需先恢复连接。
+          手机无法提供亮屏和锁屏状态时，可使用手动恢复。无线调试断开时仍需先恢复连接。
 
           「工具 → 游戏模式」启用 WASD 移动与空格跳跃。「工具 → 游戏键位」可调整按键、切换或新建方案。多点映射需要手机支持 uinput。
 

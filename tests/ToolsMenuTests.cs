@@ -44,8 +44,12 @@ public sealed partial class ScreenLayer
         VerifyTool(readings != null && readings.Text == (string)toolMenu.Tag &&
             readings.Text.Contains("87 FPS") && readings.Text.Contains("ADB 延迟 14 ms") &&
             !bar.IsAncestorOf(readings), "only the tools menu renders live readings");
-        VerifyTool(toolMenu.ActualHeight > 200 && toolMenu.ActualHeight < 260 &&
-            gameItem.ActualWidth > 236 && editorItem.ActualHeight >= 40, "visible menu layout");
+        var version = (TextBlock)toolMenu.Template.FindName("version", toolMenu);
+        VerifyTool(version != null && version.Text == "DroidDeck " + Program.VersionLabel &&
+            version.ActualHeight > 0 && !bar.IsAncestorOf(version), "visible version in tools only");
+        VerifyTool(Math.Abs(toolMenu.ActualWidth - 268) < 1 && toolMenu.ActualHeight > 270 && toolMenu.ActualHeight < 320 &&
+            gameItem.ActualWidth > 236 && editorItem.ActualHeight >= 40 && recoveryItem.ActualHeight >= 40 &&
+            ((TextBlock)recoveryItem.Tag).ActualWidth >= 72, "visible menu layout");
         int width = (int)bar.ActualWidth;
         int height = (int)Math.Ceiling(toolMenu.ActualHeight) + 20 + ViewerLayout.BarDip;
         var visual = new DrawingVisual();
@@ -105,7 +109,31 @@ public sealed partial class ScreenLayer
 
     internal static void TestTools()
     {
+        var connection = new ConnectWindow("");
+        try
+        {
+            var body = (StackPanel)((ScrollViewer)connection.Content).Content;
+            var header = (DockPanel)body.Children[0];
+            header.Measure(new Size(320, Double.PositiveInfinity));
+            header.Arrange(new Rect(0, 0, 320, header.DesiredSize.Height));
+            var version = (TextBlock)header.Children[0];
+            VerifyTool(Program.VersionLabel == "v" + typeof(Program).Assembly.GetName().Version.ToString(3) &&
+                version.Text == Program.VersionLabel && version.ActualWidth > 0 && header.ActualHeight < 45 &&
+                connection.Title == ConnectWindow.WindowTitle, "version beside connection title, unchanged window identity");
+        }
+        finally { connection.Close(); }
+
         var chosen = new VideoSettings(2, 90);
+        var basic = new ScreenLayer(IntPtr.Zero, null, chosen);
+        try
+        {
+            basic.recoveryItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            basic.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
+            VerifyTool(basic.recoveryItem.IsEnabled && basic.recoveryItem.StaysOpenOnClick &&
+                ((TextBlock)basic.recoveryItem.Tag).Text == "连接中断" && basic.RestartWith == null,
+                "recovery reports a missing connection in place without scheduling a restart");
+        }
+        finally { basic.Close(); }
         string savedTarget = Program.Target;
         try
         {
@@ -147,9 +175,20 @@ public sealed partial class ScreenLayer
                 layer.CheckMouseNavigation();
                 VerifyTool(layer.gameItem.IsEnabled && layer.editorItem.IsEnabled &&
                     layer.toolLabel.Visibility == Visibility.Visible && layer.videoItem.IsEnabled &&
+                    layer.recoveryItem.IsEnabled && AutomationProperties.GetName(layer.recoveryItem) == "恢复画面" &&
+                    layer.toolMenu.Items.IndexOf(layer.recoveryItem) == layer.toolMenu.Items.IndexOf(layer.videoItem) + 1 &&
                     layer.transferItem.IsEnabled && ((TextBlock)layer.videoItem.Tag).Text == chosen.Summary,
-                    "four available tools and active settings");
+                    "five available tools and active settings");
                 layer.DrawToolsExample();
+                var detail = (TextBlock)layer.recoveryItem.Tag;
+                string idle = detail.Text;
+                layer.ShowRecoveryStatus("恢复中…");
+                layer.UpdateButtons();
+                VerifyTool(detail.Text == "恢复中…" && AutomationProperties.GetHelpText(layer.recoveryItem) == detail.Text,
+                    "recovery status survives menu refresh");
+                layer.ShowRecoveryStatus("");
+                VerifyTool(idle.Length > 0 && detail.Text == idle, "clear recovery status");
+                Console.WriteLine("PASS app version, compact tools layout and recovery status in both control modes");
                 foreach (bool enable in new[] {true, false})
                 {
                     layer.gameItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -161,8 +200,8 @@ public sealed partial class ScreenLayer
                 layer.editor = new KeyEditor(GameMap.Load(true), true);
                 VerifyTool(!layer.CanRestart(), "never discard a key layout draft");
                 layer.UpdateButtons();
-                VerifyTool(!layer.videoItem.IsEnabled && !layer.gameItem.IsEnabled && layer.editorItem.IsEnabled &&
-                    layer.transferItem.IsEnabled, "protect draft keys during editing");
+                VerifyTool(!layer.videoItem.IsEnabled && !layer.recoveryItem.IsEnabled && !layer.gameItem.IsEnabled &&
+                    layer.editorItem.IsEnabled && layer.transferItem.IsEnabled, "protect draft keys during editing");
             }
             finally { layer.Close(); }
         }

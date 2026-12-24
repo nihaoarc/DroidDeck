@@ -15,7 +15,8 @@ public sealed partial class ScreenLayer
     readonly ContextMenu toolMenu = new ContextMenu();
     readonly TextBlock toolLabel = View.Label("工具", 13, "#F3F5FA", true);
     Button toolsButton;
-    MenuItem gameItem, editorItem, videoItem, transferItem;
+    MenuItem gameItem, editorItem, videoItem, recoveryItem, transferItem;
+    string recoveryStatus;
     Window toolDialog;
     internal VideoSettings RestartWith { get; private set; }
     internal bool ResumeGame { get { return inGame; } }
@@ -56,7 +57,7 @@ public sealed partial class ScreenLayer
         AutomationProperties.SetName(item, label);
         item.Click += delegate {
             // Let the menu release capture and restore focus before opening another window.
-            toolMenu.IsOpen = false;
+            if (!item.StaysOpenOnClick) toolMenu.IsOpen = false;
             Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate {
                 if (!closed && toolDialog == null && item.IsEnabled) action();
             }));
@@ -100,6 +101,7 @@ public sealed partial class ScreenLayer
         };
         toolMenu.FontFamily = toolsButton.FontFamily;
         toolMenu.Width = 268;
+        toolMenu.DataContext = "DroidDeck " + Program.VersionLabel;
         toolMenu.Template = (ControlTemplate)XamlReader.Parse(@"
           <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ContextMenu'>
             <Border Background='#22252C' BorderBrush='#4B505B' BorderThickness='1' CornerRadius='13' Padding='5'>
@@ -107,11 +109,17 @@ public sealed partial class ScreenLayer
                 <TextBlock Name='measurements' DockPanel.Dock='Top' Text='{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}'
                   ToolTip='FPS 为电脑端实际渲染帧率。ADB 延迟为电脑与手机的往返时间，不含视频编解码和显示耗时。'
                   Foreground='#BED4ED' FontSize='12' TextAlignment='Center' Margin='3,5,3,8'/>
+                <Border DockPanel.Dock='Bottom' BorderBrush='#424650' BorderThickness='0,1,0,0'
+                  Margin='10,3,10,0' Padding='0,7,0,3'>
+                  <TextBlock Name='version' Text='{Binding}' Foreground='#B7C1D0' FontSize='12' TextAlignment='Center'/>
+                </Border>
                 <ItemsPresenter/>
               </DockPanel>
             </Border>
           </ControlTemplate>");
         videoItem = AddTool("画质与帧率", "M4,3H20Q22,3 22,5V16Q22,18 20,18H4Q2,18 2,16V5Q2,3 4,3Z M12,18V22 M7,22H17", EditVideo);
+        recoveryItem = AddTool("恢复画面", "M21,4V10H15 M21,10A9,9 0 1 0 20,16", RecoverVideo);
+        recoveryItem.StaysOpenOnClick = true;
         transferItem = AddTool("文件互传", "M3,7H21L16,2 M21,17H3L8,22", OpenTransfer);
         toolMenu.Items.Add(new Separator { Margin = new Thickness(10, 3, 10, 3), Height = 1,
             Template = (ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Separator'><Border Background='#424650'/></ControlTemplate>") });
@@ -137,6 +145,12 @@ public sealed partial class ScreenLayer
         AutomationProperties.SetHelpText(item, help);
     }
 
+    void ShowRecoveryStatus(string text)
+    {
+        recoveryStatus = text;
+        UpdateButtons();
+    }
+
     void UpdateButtons()
     {
         bool basic = touch == null, editing = editor != null;
@@ -146,9 +160,12 @@ public sealed partial class ScreenLayer
         FitToolsLabel();
         toolsButton.Background = inGame ? View.Ink("#096BCD") :
             toolMenu.IsOpen ? View.Ink("#343944") : Brushes.Transparent;
-        toolsButton.ToolTip = inGame ? "工具  ·  按 Esc 退出游戏模式" : "工具  ·  画质与帧率、文件互传、游戏与键位";
+        toolsButton.ToolTip = inGame ? "工具  ·  按 Esc 退出游戏模式" : "工具  ·  画质与帧率、恢复画面、文件互传、游戏与键位";
         AutomationProperties.SetName(toolsButton, inGame ? "工具，游戏模式已开启" : "工具");
         SetDetail(videoItem, videoSettings.Summary, editing ? finish : videoSettings.Details, !editing);
+        bool hasStatus = !String.IsNullOrWhiteSpace(recoveryStatus);
+        SetDetail(recoveryItem, hasStatus ? recoveryStatus : "卡顿时使用",
+            editing ? finish : hasStatus ? recoveryStatus : "画面卡住或掉帧时，尝试恢复投屏画面。", !editing);
         SetDetail(transferItem, "发送与接收", "在电脑和手机之间传送文件", true);
         SetDetail(gameItem, basic ? "不可用" : inGame ? "已开启  ✓" : "已关闭",
             basic ? noTouch : editing ? finish : inGame ? "退出游戏模式 (Esc)" : "启用游戏键位", !basic && !editing);
@@ -189,6 +206,7 @@ public sealed partial class ScreenLayer
         ShowTool(dialog);
         if (closed || Failed) return;
         if (dialog.Saved == null) { if (Playing) FocusGame(); return; }
+        WakePosition = viewerBounds.Capture(owner, maximizeOnActivate);
         RestartWith = dialog.Saved;
         Close();
     }

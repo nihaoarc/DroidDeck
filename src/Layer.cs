@@ -100,7 +100,7 @@ public sealed partial class ScreenLayer:Window {
   if(closed)return;
   if(!Native.IsWindow(owner)){Close();return;}
   if(touch!=null&&!touch.Alive){Failed=true;Close();return;}
-  if(CheckSession())return;
+  CheckSession();
   if(Native.IsIconic(owner)||!Native.IsWindowVisible(owner)){
    if(IsVisible){toolMenu.IsOpen=false;CancelInput();Hide();}return;
   }
@@ -169,6 +169,7 @@ public sealed partial class ScreenLayer:Window {
  void FocusOwner(){if(Playing)FocusGame();else if(Native.GetForegroundWindow()!=owner)Native.SetForegroundWindow(owner);}
  void Navigate(int action){
   if(closed)return;
+  if(relay!=null)relay.Motion();
   CancelInput();FocusOwner();
   string shell="-s "+Program.Target+" shell ";
   Task.Run(delegate{
@@ -204,7 +205,10 @@ public sealed partial class ScreenLayer:Window {
   if(e.LeftButton!=MouseButtonState.Pressed){EndTouch();return;}
   if(stamp.ElapsedMilliseconds-lastMove<7)return;
   lastMove=stamp.ElapsedMilliseconds;
-  int x,y;if(At(e.GetPosition(pad),true,out x,out y))touch.Move(x,y);
+  int x,y;if(At(e.GetPosition(pad),true,out x,out y)){
+   if(relay!=null)relay.Motion();
+   touch.Move(x,y);
+  }
  }
  void Release(object sender,MouseButtonEventArgs e){
   if(HandleMouseNavigation(e,Navigate))return;
@@ -221,6 +225,7 @@ public sealed partial class ScreenLayer:Window {
   FocusOwner();
   var q=e.GetPosition(pad);int x,y;
   if(!At(q,false,out x,out y))return;
+  if(relay!=null)relay.Motion();
   if(!scrolling){
    wheelX=q.X;wheelY=q.Y;wheelTo=wheelY;
    double height=pad.ActualHeight;

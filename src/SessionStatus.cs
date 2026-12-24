@@ -6,6 +6,9 @@ using System.Windows.Automation;
 public sealed partial class ScreenLayer
 {
     readonly WakeRefresh wake = new WakeRefresh();
+    readonly VideoRecovery recovery = new VideoRecovery();
+    ViewerRelay relay;
+    long statusUntil;
     StreamStats stream;
     PhoneProbe probe;
     bool maximizeOnActivate;
@@ -32,10 +35,11 @@ public sealed partial class ScreenLayer
         AutomationProperties.SetHelpText(toolMenu, summary);
     }
 
-    internal void Monitor(StreamStats stats, PhoneProbe phone, bool maximized)
+    internal void Monitor(StreamStats stats, PhoneProbe phone, bool maximized, ViewerRelay viewer)
     {
         stream = stats;
         probe = phone;
+        relay = viewer;
         maximizeOnActivate = maximized;
     }
 
@@ -50,9 +54,39 @@ public sealed partial class ScreenLayer
             !toolMenu.IsOpen && !down && !scrolling && (gameKeys == null || !gameKeys.HasPressedKeys);
     }
 
-    bool CheckSession()
+    void ReportRecovery(string text)
     {
-        if (probe == null || stamp.ElapsedMilliseconds < nextStatus) return false;
+        ShowRecoveryStatus(text);
+        statusUntil = stamp.ElapsedMilliseconds + 10000;
+    }
+
+    void RecoverVideo()
+    {
+        if (closed || editor != null || toolDialog != null || RestartWith != null) return;
+        var sample = probe == null ? null : probe.Latest;
+        if (wake.Inactive || (sample != null && (sample.Awake == false || sample.Locked == true)))
+        {
+            ReportRecovery("请先解锁");
+            return;
+        }
+        RequestRecovery(true);
+    }
+
+    void RequestRecovery(bool manual)
+    {
+        if (relay == null || !relay.Connected) { ReportRecovery("连接中断"); return; }
+        long now = relay.Now;
+        if (!recovery.CanBegin(now, manual)) return;
+        long session = relay.Video.Sessions;
+        int resets = stream.ResetCount;
+        if (!relay.RequestReset()) { ReportRecovery("请稍后重试"); return; }
+        recovery.Begin(now, session, resets);
+        ReportRecovery("恢复中…");
+    }
+
+    void CheckSession()
+    {
+        if (probe == null || stamp.ElapsedMilliseconds < nextStatus) return;
         nextStatus = stamp.ElapsedMilliseconds + 250;
         // SW_MAXIMIZE activates the window. Never run it over another application.
         if (maximizeOnActivate && !Native.IsIconic(owner))
@@ -65,14 +99,24 @@ public sealed partial class ScreenLayer
             }
         }
         bool wasInactive = wake.Inactive;
-        wake.Observe(probe.Latest);
+        var sample = probe.Latest;
+        wake.Observe(sample);
         if (wake.Inactive && !wasInactive) CancelInput();
         if (toolMenu.IsOpen) UpdateReadings();
-        if (!wake.Pending || !wake.Take(CanRestart() && cw >= 10 && ch >= 10 &&
-            Native.IsWindowVisible(owner) && !Native.IsIconic(owner))) return false;
-        WakePosition = viewerBounds.Capture(owner, maximizeOnActivate);
-        RestartWith = videoSettings;
-        Close();
-        return true;
+        // Unlock only establishes a fresh baseline. Never replace the viewer here.
+        long now = relay.Now;
+        if (wake.Take(true)) recovery.ForgetMotion(now);
+        var video = relay.Video;
+        string status = recovery.Progress(now, relay.Connected, video.ReadySession, stream.ResetCount);
+        if (status != null) ReportRecovery(status);
+        else if (statusUntil != 0 && stamp.ElapsedMilliseconds >= statusUntil)
+        {
+            statusUntil = 0;
+            ShowRecoveryStatus(null);
+        }
+        bool active = !wake.Pending && !wake.Inactive && relay.Connected && video.Valid && video.Sessions > 0 &&
+            cw >= 10 && ch >= 10 && Native.IsWindowVisible(owner) && !Native.IsIconic(owner);
+        if (recovery.Stalled(now, relay.LastMotion, video.LastFrameMs, sample, active, CanRestart(), video.Jittery))
+            RequestRecovery(false);
     }
 }

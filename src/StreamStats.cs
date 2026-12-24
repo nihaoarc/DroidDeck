@@ -15,6 +15,8 @@ internal sealed class StreamStats
     private readonly Func<long> timestamp;
     private int? fps;
     private long received;
+    private int resets;
+    internal int ResetCount { get { lock (gate) return resets; } }
 
     internal StreamStats() : this(Stopwatch.GetTimestamp) { }
     internal StreamStats(Func<long> timestamp) { this.timestamp = timestamp; }
@@ -42,6 +44,11 @@ internal sealed class StreamStats
             while ((item = lines.ReadLine()) != null)
             {
                 item = item.Trim();
+                if (item == "[server] INFO: Video capture reset")
+                {
+                    lock (gate) ++resets;
+                    continue;
+                }
                 if (item == "INFO: FPS counter stopped" || item == "INFO: FPS counter started")
                 {
                     Reset();

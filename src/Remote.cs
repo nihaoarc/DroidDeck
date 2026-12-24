@@ -20,7 +20,7 @@ using System.Windows.Controls.Primitives;
 
 [assembly:AssemblyTitle("DroidDeck")]
 [assembly:AssemblyProduct("DroidDeck")]
-[assembly:AssemblyVersion("1.1.3.0")]
+[assembly:AssemblyVersion("1.1.4.0")]
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int left,top,right,bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
@@ -59,6 +59,7 @@ static class Native {
 
 static class Program
 {
+    internal static readonly string VersionLabel = "v" + typeof(Program).Assembly.GetName().Version.ToString(3);
     public static string Root { get; internal set; }
     public static string Bin { get { return Path.Combine(Root, Portable.RuntimeName); } }
     public const string Title = "DroidDeck · 无线反控";
@@ -114,13 +115,15 @@ static class Program
         return si;
     }
 
-    private static Process StartPhone(bool multi, VideoSettings settings, StreamStats stats, WakeWindow restore)
+    private static Process StartPhone(bool multi, VideoSettings settings, StreamStats stats, WakeWindow restore, ViewerRelay relay)
     {
         var p = new Process { StartInfo = ViewerStartInfo(multi, settings, restore) };
+        p.StartInfo.Arguments += relay.Arguments;
         p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { stats.OnLine(e.Data); };
         p.OutputDataReceived += ReadLog;
         p.ErrorDataReceived += ReadLog;
         p.Start();
+        relay.Start(p.Id);
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();
         return p;
@@ -135,13 +138,13 @@ static class Program
         {
             bool multi = bridge.WaitUntilReady(), resumeGame = false;
             probe.Start(multi);
-            // A wake or settings change restarts just the viewer, preserving the selected
-            // transport, touch device and the current session's retry budget.
+            // Only a change of quality or frame limit needs a new viewer.
             var settings = VideoSettings.Load(Root);
             WakeWindow restore = null;
             var stats = new StreamStats();
             while (true)
-            using (var p = StartPhone(multi, settings, stats, restore))
+            using (var relay = new ViewerRelay())
+            using (var p = StartPhone(multi, settings, stats, restore, relay))
             {
                 IntPtr handle = IntPtr.Zero;
                 for (int i = 0; i < 140 && !p.HasExited; i++)
@@ -156,7 +159,7 @@ static class Program
                     return "暂时无法打开手机画面。请检查无线调试，或调低画质和帧率后重试。";
                 }
                 var overlay = new ScreenLayer(handle, multi ? bridge : null, settings);
-                overlay.Monitor(stats, probe, restore != null && restore.Maximized);
+                overlay.Monitor(stats, probe, restore != null && restore.Maximized, relay);
                 var frame = new DispatcherFrame();
                 overlay.Closed += delegate { frame.Continue = false; };
                 try

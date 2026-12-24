@@ -163,7 +163,14 @@ public sealed class ConnectWindow : Window
         status.Text = "";
         string title = next == Page.Nearby ? "连接安卓手机" : next == Page.Scan ? "扫码配对" :
             next == Page.Pair ? "使用配对码" : "手动连接";
-        body.Children.Add(Text(title, 22, "#FFFFFF", 0));
+        var heading = new DockPanel();
+        var version = View.Label(Program.VersionLabel, 13, "#B7C1D0");
+        version.Name = "version";
+        AutomationProperties.SetName(version, "DroidDeck 版本 " + Program.VersionLabel);
+        DockPanel.SetDock(version, Dock.Right);
+        heading.Children.Add(version);
+        heading.Children.Add(Text(title, 22, "#FFFFFF", 0));
+        body.Children.Add(heading);
         if (page == Page.Nearby)
         {
             if (!String.IsNullOrWhiteSpace(reason)) body.Children.Add(Text(reason, 13, "#FFC097", 6));

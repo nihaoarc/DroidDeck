@@ -49,7 +49,7 @@ internal sealed class WakeRefresh
         if (pending && ready < 2) ++ready;
     }
 
-    // Defer while minimized, interacting with a tool or dragging. Consume only once.
+    // Two fresh samples establish a new input baseline without forcing a reset.
     internal bool Take(bool available)
     {
         if (!available || !pending || ready < 2) return false;

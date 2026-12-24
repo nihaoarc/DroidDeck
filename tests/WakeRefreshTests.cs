@@ -33,10 +33,10 @@ internal static class WakeRefreshTests
         Check(!session.Take(true), "no refresh on stale data");
         session.Observe(State(8, true, false, 80, 70));
         session.Observe(State(9, true, false, 80, 70));
-        Check(session.Take(true) && !session.Take(true), "one refresh on unlock");
+        Check(session.Take(true) && !session.Take(true), "one new input baseline on unlock");
         session.Observe(State(10, true, false, 80, 70));
         Check(!session.Pending, "do not loop after refresh");
-        Console.WriteLine("PASS wake, unlock, deferred refresh, stale samples and single restart");
+        Console.WriteLine("PASS wake, unlock, stale samples and one stable input baseline");
 
         session.Observe(State(11, true, false, 110, 100));
         session.Observe(State(12, true, false, 110, 100));
