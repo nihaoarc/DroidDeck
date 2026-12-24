@@ -22,7 +22,7 @@ internal sealed class WakeRefresh
         {
             long wake = sample.LastWake.Value;
             if (previousWake >= 0 && wake > previousWake &&
-                sample.LastSleep > previousWake && sample.LastSleep <= wake)
+                (!sample.LastSleep.HasValue || (sample.LastSleep > previousWake && sample.LastSleep <= wake)))
             {
                 pending = true;
                 ready = 0;
@@ -30,14 +30,17 @@ internal sealed class WakeRefresh
             previousWake = wake;
         }
         if (sample.Locked.HasValue) waitForUnlock = sample.Locked.Value;
-        if (sample.Awake == false || sample.Locked == true)
+        // A ROM may expose keyguard but omit mWakefulness. Never let an
+        // unlocked keyguard override explicit sleep or a newer sleep timestamp.
+        bool sleeping = sample.Awake == false || (!sample.Awake.HasValue && sample.LastSleep > sample.LastWake);
+        if (sleeping || sample.Locked == true)
         {
             pending = true;
             Inactive = true;
             ready = 0;
             return;
         }
-        if (sample.Awake != true || waitForUnlock)
+        if (waitForUnlock || (sample.Awake != true && sample.Locked != false))
         {
             ready = 0;
             return;

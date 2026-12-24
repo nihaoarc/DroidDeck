@@ -28,10 +28,10 @@ public sealed partial class ScreenLayer:Window {
  readonly DispatcherTimer sync=new DispatcherTimer(DispatcherPriority.Normal);
  readonly DispatcherTimer scroll=new DispatcherTimer();
  readonly Stopwatch stamp=Stopwatch.StartNew();
- int x0=-1,y0=-1,cw,ch,seen=-1,scale;
- bool closed,down,scrolling,checking,hasPointer;
+ int x0=-1,y0=-1,cw,ch,scale;
+ bool closed,down,scrolling,hasPointer;
  double wheelX,wheelY,wheelTo;
- long lastMove,nextOrientationRead,nextPlacementCheck;
+ long lastMove,nextPlacementCheck;
  public bool Failed;
  public ScreenLayer(IntPtr ownerWindow,TouchBridge bridge):this(ownerWindow,bridge,VideoSettings.Default){}
  internal ScreenLayer(IntPtr ownerWindow,TouchBridge bridge,VideoSettings settings) {
@@ -96,19 +96,6 @@ public sealed partial class ScreenLayer:Window {
   sync.Start();
   if(resumeGame)Toggle(true,focus);
  }
- async void UpdateOrientation(){
-  if(checking)return;
-  checking=true;int rev=Program.Revision;
-  try{
-   int rot=await Task.Run(() => Program.ReadRotation());
-   if(closed)return;
-   bool current=rot>=0 && rot<=3 && rot==DeviceScreen.ResolveRotation(rot,Program.Video);
-   if(current)Program.Rotation=rot;
-   seen=rev;
-   // A 180-degree flip need not cause a new texture. Retry sooner during rotation.
-   nextOrientationRead=stamp.ElapsedMilliseconds+(current?2500:650);
-  }finally{checking=false;}
- }
  void Follow(){
   if(closed)return;
   if(!Native.IsWindow(owner)){Close();return;}
@@ -121,7 +108,9 @@ public sealed partial class ScreenLayer:Window {
   Native.R r;var p=new Native.P();
   if(!Native.GetClientRect(owner,out r)||!Native.ClientToScreen(owner,ref p)||r.right<10||r.bottom<10)return;
   if(touch!=null){
-   if(seen!=Program.Revision||stamp.ElapsedMilliseconds>=nextOrientationRead)UpdateOrientation();
+   var sample=probe==null?null:probe.Latest;
+   if(sample!=null&&sample.Rotation>=0&&sample.Rotation==DeviceScreen.ResolveRotation(sample.Rotation,Program.Video))
+    Program.Rotation=sample.Rotation;
    GameTick();
   }
   int dpi=(int)Native.GetDpiForWindow(owner);if(dpi<72)dpi=96;
@@ -132,6 +121,7 @@ public sealed partial class ScreenLayer:Window {
   bool placed=ViewerLayout.Reserve(owner,client,work,dpi);
   nextPlacementCheck=stamp.ElapsedMilliseconds+(placed?750:60);
   if(!changed)return;
+  RememberNormalBounds(client,work,dpi);
   x0=p.x;y0=p.y;cw=r.right;ch=r.bottom;scale=dpi;
   AlignControls(ch,dpi);
   Native.SetWindowPos(hwnd,IntPtr.Zero,x0,y0,cw,ch+ViewerLayout.BarPixels(dpi),0x0014);

@@ -25,6 +25,9 @@ public sealed partial class ScreenLayer
         root.Arrange(new Rect(bounds));
         root.UpdateLayout();
         var grid = (Grid)bar.Child;
+        VerifyTool(grid.ColumnDefinitions.Count == 2 && grid.Children.Count == 3 &&
+            grid.Children[1] is Border && grid.Children[2] == toolsButton && Grid.GetColumn(toolsButton) == 1,
+            "toolbar contains only navigation, separator and tools with no metrics column");
         VerifyTool(((UniformGrid)grid.Children[0]).Children.Count == 3 && toolsButton.ActualWidth >= 38,
             "navigation keys and tools must fit");
         var pt = toolsButton.TranslatePoint(new Point(toolsButton.ActualWidth/2, 16), root);
@@ -37,6 +40,10 @@ public sealed partial class ScreenLayer
         toolMenu.Measure(new Size(toolMenu.Width, Double.PositiveInfinity));
         toolMenu.Arrange(new Rect(toolMenu.DesiredSize));
         toolMenu.UpdateLayout();
+        var readings = (TextBlock)toolMenu.Template.FindName("measurements", toolMenu);
+        VerifyTool(readings != null && readings.Text == (string)toolMenu.Tag &&
+            readings.Text.Contains("87 FPS") && readings.Text.Contains("ADB 延迟 14 ms") &&
+            !bar.IsAncestorOf(readings), "only the tools menu renders live readings");
         VerifyTool(toolMenu.ActualHeight > 200 && toolMenu.ActualHeight < 260 &&
             gameItem.ActualWidth > 236 && editorItem.ActualHeight >= 40, "visible menu layout");
         int width = (int)bar.ActualWidth;
@@ -120,24 +127,23 @@ public sealed partial class ScreenLayer
             try
             {
                 layer.ArrangeTools(174);
-                layer.SetReadings(null, null);
-                VerifyTool(!layer.readings.IsHitTestVisible || layer.readings.Visibility == Visibility.Collapsed,
-                    "tiny toolbar retains navigation");
+                layer.UpdateReadings();
                 VerifyTool(((string)layer.toolMenu.Tag).Contains("— FPS"), "unavailable measurements");
                 layer.ArrangeTools(260);
                 layer.SetReadings(0, 1234);
-                VerifyTool(layer.compact && layer.fpsValue.Text == "0 FPS" && layer.rttValue.Text == "1234 ms",
-                    "zero frames and compact units");
+                VerifyTool(((string)layer.toolMenu.Tag).Contains("0 FPS") && ((string)layer.toolMenu.Tag).Contains("1234 ms"),
+                    "zero frames and high delay in tools");
+                layer.ArrangeTools(820);
                 layer.ArrangeTools(378);
                 layer.SetReadings(87, 14);
-                VerifyTool(!layer.compact && layer.fpsValue.Text == "87" && layer.rttValue.Text == "14" &&
-                    ((string)layer.toolMenu.Tag).Contains("ADB 延迟 14 ms"), "readings and explicit round trip label");
+                VerifyTool(AutomationProperties.GetHelpText(layer.toolMenu) == (string)layer.toolMenu.Tag,
+                    "accessible readings on the menu");
                 VerifyTool(layer.CanRestart(), "refresh when idle");
                 layer.toolDialog = new Window();
                 VerifyTool(!layer.CanRestart(), "never interrupt a transfer or a settings dialog");
                 layer.toolDialog.Close();
                 layer.toolDialog = null;
-                Console.WriteLine("PASS live toolbar, compact units, diagnostics menu and protected transfers");
+                Console.WriteLine("PASS metrics only in tools, compact and wide navigation, protected transfers");
                 layer.CheckMouseNavigation();
                 VerifyTool(layer.gameItem.IsEnabled && layer.editorItem.IsEnabled &&
                     layer.toolLabel.Visibility == Visibility.Visible && layer.videoItem.IsEnabled &&

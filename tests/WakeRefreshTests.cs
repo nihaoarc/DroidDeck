@@ -61,6 +61,32 @@ internal static class WakeRefreshTests
         Check(asleep.Take(true), "resume after second stable sample");
         Console.WriteLine("PASS missed sleep, repeated lock and power-only detection");
 
+        var keyguard = new WakeRefresh();
+        keyguard.Observe(new PhoneProbe.Sample(1, 9, null, true, null, null));
+        keyguard.Observe(new PhoneProbe.Sample(2, 9, null, null, null, null));
+        Check(keyguard.Inactive && !keyguard.Take(true), "unknown keyguard cannot unlock");
+        keyguard.Observe(new PhoneProbe.Sample(3, 9, null, false, null, null));
+        Check(!keyguard.Inactive && !keyguard.Take(true), "first unlock without wakefulness restores input");
+        keyguard.Observe(new PhoneProbe.Sample(4, 9, null, false, null, null));
+        Check(keyguard.Take(true) && !keyguard.Take(true), "keyguard-only ROM refreshes exactly once");
+        keyguard.Observe(State(5, null, false, 200, 220));
+        keyguard.Observe(State(6, null, false, 200, 220));
+        Check(keyguard.Inactive && !keyguard.Take(true), "newer sleep time keeps phone inactive");
+        keyguard.Observe(State(7, null, false, 240, 220));
+        keyguard.Observe(State(8, null, false, 240, 220));
+        Check(keyguard.Take(true), "resume without wakefulness after newer wake time");
+
+        var wakeOnly = new WakeRefresh();
+        wakeOnly.Observe(new PhoneProbe.Sample(1, 9, true, false, 80, null));
+        Check(!wakeOnly.Pending, "initial wake time is only a baseline");
+        wakeOnly.Observe(new PhoneProbe.Sample(2, 9, true, false, 180, null));
+        Check(wakeOnly.Pending && !wakeOnly.Take(true), "missing sleep time still requires confirmation");
+        wakeOnly.Observe(new PhoneProbe.Sample(3, 9, true, false, 180, null));
+        Check(wakeOnly.Take(true), "new wake without sleep timestamp");
+        wakeOnly.Observe(new PhoneProbe.Sample(4, 9, true, false, 180, null));
+        Check(!wakeOnly.Pending, "same wake time is not a new cycle");
+        Console.WriteLine("PASS missing wakefulness, keyguard-only unlock and missing sleep time");
+
         var pos = new WakeWindow(-1200, 90, 378, 825, false);
         var si = Program.ViewerStartInfo(true, new VideoSettings(2,120), pos);
         Check(si.Arguments.Contains("--no-power-on") && si.Arguments.Contains("--print-fps") &&

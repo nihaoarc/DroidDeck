@@ -37,6 +37,16 @@ internal static class DeckTests
         Check(GameProfiles.Same(egg, GameMap.Load(true)), "original preset preserved");
         GameProfiles.Select(created.Id);
         Check(GameMap.Load(true).Actions[0].X == .73, "other game's position preserved");
+        string original = Program.Root;
+        try
+        {
+            Program.Root = Directory.CreateDirectory(Path.Combine(original, "alternate")).FullName;
+            Check(GameProfiles.CurrentId == "egg" && GameProfiles.All().Count == 1,
+                "a new data directory has independent profiles");
+            GameProfiles.Select(GameProfiles.Create("练习场").Id);
+        }
+        finally { Program.Root = original; }
+        Check(GameProfiles.CurrentId == created.Id, "active profile follows the data directory");
         GameProfiles.Select("egg");
     }
 
@@ -81,6 +91,7 @@ internal static class DeckTests
             Directory.CreateDirectory(Program.Root);
             PhoneLinkTests.Run();
             PhoneProbeTests.Run();
+            TouchReadyTests.Run();
             StreamStatsTests.Run();
             WakeRefreshTests.Run();
             VideoSettingsTests.Run();

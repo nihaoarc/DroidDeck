@@ -47,6 +47,7 @@ internal static class Portable
         using (var dll = App.GetManifestResourceStream("QRCoder.dll"))
         using (var mem = new MemoryStream())
         {
+            if (dll == null) throw new InvalidDataException("缺少内置二维码组件，请重新下载 DroidDeck。");
             dll.CopyTo(mem);
             return Assembly.Load(mem.ToArray());
         }

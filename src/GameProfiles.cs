@@ -11,14 +11,15 @@ public sealed class GameProfile
 
 public static class GameProfiles
 {
-    private static readonly string Root = Program.Root;
+    private static string Root { get { return Program.Root; } }
     private const string Builtin = "egg";
     private const string EggName = "蛋仔派对";
-    private static readonly string Profiles = Path.Combine(Root, "profiles");
-    private static readonly string Last = Path.Combine(Profiles, "current.txt");
+    private static string Profiles { get { return Path.Combine(Root, "profiles"); } }
+    private static string Last { get { return Path.Combine(Profiles, "current.txt"); } }
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly object Gate = new object();
     private static GameProfile current;
+    private static string currentRoot;
 
     private static GameProfile Egg()
     {
@@ -108,8 +109,10 @@ public static class GameProfiles
 
     private static GameProfile Current()
     {
-        if (current == null)
+        if (current == null || !String.Equals(currentRoot, Root, StringComparison.Ordinal))
         {
+            currentRoot = Root;
+            current = null;
             try
             {
                 CheckPath(Profiles);

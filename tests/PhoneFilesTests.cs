@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 
 // Replace the transport, never launch adb. All local files stay under DeckTests' isolated root.
 internal static class PhoneFilesTests
@@ -18,10 +19,18 @@ internal static class PhoneFilesTests
         throw new InvalidOperationException("PhoneFiles accepted invalid input");
     }
 
+    // Simulate a bin on the same volume, without adding anything to the user's bin.
+    static bool Recycle(string path)
+    {
+        File.Move(path, path + ".recycled");
+        return true;
+    }
+
     internal static void Run()
     {
         var token = CancellationToken.None;
         var log = new List<string>();
+        string move = "mv";
         byte[] data = new byte[] { 0, 255, 13, 10, 0, 128 };
         string answer = "-rw-rw---- 6 我的 照片.jpg\0drwxrwx--- 4096 相册 '一'\0" +
             "lrwxrwxrwx 7 link\0prw------- 0 pipe\0-rw-r--r-- 1 ../bad\0" +
@@ -29,8 +38,9 @@ internal static class PhoneFilesTests
         var phone = new PhoneFiles(Serial, delegate(string args, Stream stream, int timeout, CancellationToken t) {
             log.Add(args);
             if (stream != null) { stream.Write(data, 0, data.Length); stream.WriteByte((byte)'.'); }
+            if (args.Contains("supports mv")) return move;
             return answer;
-        });
+        }, Recycle);
         Reject(delegate { new PhoneFiles(Serial + " -s other"); });
         foreach (var bad in new[] { null, "/sdcard2", "/sdcard/..", "/sdcard//test", "/sdcard/a\\b", "/sdcard/x\n" })
             Reject(delegate { phone.List(bad, token); });
@@ -58,9 +68,12 @@ internal static class PhoneFilesTests
         Check(Path.GetFileName(phone.Receive(PhoneFiles.Root, item, dir, token)) == "a_b_.jpg", "Windows characters");
         item.Name = "broken.jpg";
         item.Size++;
+        string sibling = Path.Combine(dir, ".DroidDeck-00000000000000000000000000000000.part");
+        File.WriteAllText(sibling, "different transfer");
         Reject(delegate { phone.Receive(PhoneFiles.Root, item, dir, token); });
-        Check(!File.Exists(Path.Combine(dir, item.Name)) && Directory.GetFiles(dir, "*.part").Length == 1,
-            "short transfer kept separate");
+        Check(!File.Exists(Path.Combine(dir, item.Name)) && Directory.GetFiles(dir, "*.part").Length == 1 &&
+            File.ReadAllText(sibling) == "different transfer" && Directory.GetFiles(dir, "*.recycled").Length == 1,
+            "recycle only the failed transfer");
         Console.WriteLine("PASS binary download, collision, Windows names and interrupted transfer");
 
         var empty = new PhoneFiles.Entry { Name = "empty.txt", Size = 0 };
@@ -68,7 +81,7 @@ internal static class PhoneFilesTests
         var emptyPhone = new PhoneFiles(Serial, delegate(string args, Stream stream, int timeout, CancellationToken t) {
             if (marker >= 0) stream.WriteByte((byte)marker);
             return "";
-        });
+        }, Recycle);
         Reject(delegate { emptyPhone.Receive(PhoneFiles.Root, empty, dir, token); });
         marker = 'x';
         Reject(delegate { emptyPhone.Receive(PhoneFiles.Root, empty, dir, token); });
@@ -78,9 +91,49 @@ internal static class PhoneFilesTests
             "only a confirmed empty file can be published");
         Console.WriteLine("PASS empty download, absent or invalid completion marker");
 
-        answer = "-rw-rw---- 5 .DroidDeck-123456789abcdef0123456789abcdef0.part\0-rw-rw---- 6 regular.part\0";
+        foreach (bool canRecycle in new[] { true, false })
+        using (var cancel = new CancellationTokenSource())
+        {
+            string temp = null;
+            var cancelled = new PhoneFiles(Serial, delegate(string args, Stream stream, int timeout, CancellationToken t) {
+                temp = ((FileStream)stream).Name;
+                stream.WriteByte(0);
+                cancel.Cancel();
+                return "";
+            }, path => canRecycle && Recycle(path));
+            try
+            {
+                Task.Run(() => cancelled.Receive(PhoneFiles.Root, item, dir, cancel.Token), cancel.Token)
+                    .GetAwaiter().GetResult();
+                throw new Exception("expected cancel");
+            }
+            catch (OperationCanceledException ex)
+            {
+                string warning = PhoneFiles.PartialWarning(ex);
+                Check(temp != null && File.Exists(temp) != canRecycle && File.Exists(temp + ".recycled") == canRecycle &&
+                    (canRecycle ? warning == "" : warning.Contains(temp)), "cancel with and without a bin");
+            }
+        }
+        string replaced = null;
+        var swapped = new PhoneFiles(Serial, delegate(string args, Stream stream, int timeout, CancellationToken t) {
+            replaced = ((FileStream)stream).Name;
+            stream.Dispose();
+            File.Move(replaced, replaced + ".elsewhere");
+            File.WriteAllText(replaced, "different file");
+            throw new InvalidOperationException("offline");
+        }, Recycle);
+        try { swapped.Receive(PhoneFiles.Root, item, dir, token); throw new Exception("expected failure"); }
+        catch (InvalidOperationException ex)
+        {
+            Check(ex.Message == "offline" && File.ReadAllText(replaced) == "different file" &&
+                PhoneFiles.PartialWarning(ex).Contains(replaced), "never recycle a replaced path");
+        }
+        Console.WriteLine("PASS recycle cancelled downloads, warn on unavailable bin, protect replaced files");
+
+        answer = "-rw-rw---- 5 .DroidDeck-123456789abcdef0123456789abcdef0.part\0-rw-rw---- 6 regular.part\0" +
+            "drwxrwx--- 4096 .DroidDeck-incoming\0";
         var inbox = phone.List(PhoneFiles.Inbox, token);
-        Check(inbox.Count == 1 && inbox[0].Name == "regular.part" && phone.List(PhoneFiles.Root, token).Count == 2,
+        Check(inbox.Count == 1 && inbox[0].Name == "regular.part" && phone.List(PhoneFiles.Root, token).Count == 3,
             "only hide DroidDeck upload remnants in its own inbox");
 
         log.Clear();
@@ -89,7 +142,7 @@ internal static class PhoneFilesTests
         answer = "相册 '一' $(echo) (1).txt";
         Check(phone.Send(local, token) == PhoneFiles.Inbox + "/" + answer &&
             log.Count == 3 && log[0].Contains("mkdir -p") && log[1].Contains("push \"" + local + "\" ") &&
-            log[1].EndsWith(".part") && log[2].Contains("mv -nT") && log[2].Contains("stat -c %s") &&
+            log[1].EndsWith(".part") && log[2].Contains("mv -n -T") && log[2].Contains("stat -c %s") &&
             log[2].Contains("s='相册 '\\''一'\\'' $(echo)'"), "staging and quoted upload");
         foreach (string line in log) Check(line.StartsWith("-s " + Serial + " "), "pinned to original device");
         try { phone.Send(local, new CancellationToken(true)); throw new Exception("expected cancel"); }
@@ -98,12 +151,49 @@ internal static class PhoneFilesTests
         Console.WriteLine("PASS staged upload, shell quoting, pinned device and cancellation");
 
         log.Clear();
+        move = "toybox";
+        Check(phone.Send(local, token) == PhoneFiles.Inbox + "/" + answer &&
+            log[0].Contains("supports toybox mv") && log[2].Contains("toybox mv -n -T") &&
+            log[2].Contains("absent $t") && log[2].Contains("[ -f ") && !log[2].Contains(".DroidDeck-incoming"),
+            "safer alternate mv and final checks");
+        foreach (string legacy in new[] { "legacy", "legacytoybox" })
+        {
+            log.Clear();
+            move = legacy;
+            string command = legacy == "legacy" ? "mv -n" : "toybox mv -n";
+            Check(phone.Send(local, token) == PhoneFiles.Inbox + "/" + answer &&
+                log.Count == 3 && log[0].Contains("supports mv -n;") && log[0].Contains("supports toybox mv -n;") &&
+                log[0].Contains("d=./.DroidDeck-incoming") && log[0].Contains("[ ! -L \\\"$d\\\" ] && mkdir -p"),
+                "preflight a non-link staging directory only for older mv");
+            string script = log[2].Replace("\\\"", "\"");
+            Check(script.Contains("while ! absent \"./$n\" || ! absent \"$d/$n\"") &&
+                script.Contains(command + " $t \"$d/$n\" && absent $t") &&
+                script.Contains("complete \"$d/$n\" && absent \"./$n\" && " + command + " \"$d/$n\" . &&") &&
+                script.Contains("absent \"$d/$n\" && complete \"./$n\"") && !script.Contains(" -T $t"),
+                "legacy mv must target the inbox, validate both moves and skip collisions in either directory");
+        }
+        Console.WriteLine("PASS two-stage no-clobber uploads on older mv without -T");
+        foreach (string unavailable in new[] { "unsupported", "blocked", "mv; echo unknown", "" })
+        {
+            log.Clear();
+            move = unavailable;
+            try { phone.Send(local, token); throw new Exception("expected unsupported"); }
+            catch (InvalidOperationException ex)
+            {
+                Check(ex.Message.Contains(unavailable == "blocked" ? ".DroidDeck-incoming" : "mv -n") &&
+                    log.Count == 1 && !log[0].Contains(" push "),
+                    "refuse unsafe or unknown move before upload");
+            }
+        }
+        Console.WriteLine("PASS toybox fallback and no upload without safe rename support");
+
+        log.Clear();
         var broken = new PhoneFiles(Serial, delegate(string args, Stream stream, int timeout, CancellationToken t) {
             log.Add(args);
             if (stream != null) stream.WriteByte(0);
             if (stream != null || args.Contains(" push ")) throw new IOException("offline");
-            return "";
-        });
+            return "mv";
+        }, Recycle);
         Reject(delegate { broken.Send(local, token); });
         Check(log.Count == 2 && log[1].Contains(" push "), "no publication after failed push");
         item.Name = "unfinished.bin";

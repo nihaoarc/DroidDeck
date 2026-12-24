@@ -70,13 +70,11 @@ public sealed partial class ScreenLayer
         bar.Child = null;
         var tools = new Grid { Margin = new Thickness(5, 0, 6, 0), MaxWidth = 540 };
         tools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
-        tools.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         tools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star), MaxWidth = 102 });
         strip.Margin = new Thickness(0, 2, 5, 3);
         tools.Children.Add(strip);
         tools.Children.Add(new Border { Width = 1, Height = 20, Background = View.Ink("#454750"),
             HorizontalAlignment = HorizontalAlignment.Right });
-        AddReadings(tools);
 
         var caption = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
         caption.Children.Add(ToolIcon("M2,2H8V8H2Z M13,2H19V8H13Z M2,13H8V19H2Z M13,13H19V19H13Z", 17, "#F3F5FA"));
@@ -90,7 +88,7 @@ public sealed partial class ScreenLayer
         toolsButton.Height = 38;
         toolsButton.Margin = new Thickness(5, 0, 0, 0);
         toolsButton.SizeChanged += delegate { FitToolsLabel(); };
-        Grid.SetColumn(toolsButton, 2);
+        Grid.SetColumn(toolsButton, 1);
         tools.Children.Add(toolsButton);
         bar.Child = tools;
 
@@ -106,7 +104,8 @@ public sealed partial class ScreenLayer
           <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ContextMenu'>
             <Border Background='#22252C' BorderBrush='#4B505B' BorderThickness='1' CornerRadius='13' Padding='5'>
               <DockPanel>
-                <TextBlock DockPanel.Dock='Top' Text='{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}'
+                <TextBlock Name='measurements' DockPanel.Dock='Top' Text='{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}'
+                  ToolTip='FPS 为电脑端实际渲染帧率。ADB 延迟为电脑与手机的往返时间，不含视频编解码和显示耗时。'
                   Foreground='#BED4ED' FontSize='12' TextAlignment='Center' Margin='3,5,3,8'/>
                 <ItemsPresenter/>
               </DockPanel>
@@ -161,6 +160,7 @@ public sealed partial class ScreenLayer
     {
         if (closed || toolDialog != null || toolMenu.IsOpen) return;
         CancelInput();
+        UpdateReadings();
         toolMenu.IsOpen = true;
     }
 

@@ -6,6 +6,43 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
+
+// The register command is asynchronous. Only InputReader's "Device N:" record
+// confirms the new device, not the earlier EventHub line or a running adb process.
+internal sealed class TouchRegistration
+{
+    internal readonly string Name = "DroidDeck Touch " + Guid.NewGuid().ToString("N").Substring(0, 12);
+    private readonly TaskCompletionSource<bool> signal = new TaskCompletionSource<bool>();
+
+    internal string Command
+    {
+        get
+        {
+            // This bounded helper shares the existing shell, but never its touch input.
+            // Name is generated above, never derived from an adb serial or user input.
+            return "command -v uinput >/dev/null 2>&1 || exit 1; " +
+                "(for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do " +
+                "if dumpsys input 2>/dev/null | grep -E '^[[:space:]]*Device [0-9]+: " + Name +
+                "[[:space:]]*$' >/dev/null; then echo 'ready " + Name + "'; exit 0; fi; " +
+                "sleep 0.06; done; echo unavailable) </dev/null & exec uinput -";
+        }
+    }
+
+    internal void Receive(string line)
+    {
+        if (line == "ready " + Name) signal.TrySetResult(true);
+        else if (line == null || line == "unavailable") End();
+    }
+
+    internal void End() { signal.TrySetResult(false); }
+
+    internal bool Wait(int timeout)
+    {
+        if (!signal.Task.Wait(timeout)) End();
+        return signal.Task.Result;
+    }
+}
 
 // One adb shell, one writer. All frames use the display's natural orientation.
 public sealed class TouchBridge : IDisposable
@@ -25,7 +62,8 @@ public sealed class TouchBridge : IDisposable
         get
         {
             if (maxX < 1 || maxY < 1) throw new InvalidOperationException("无法读取手机屏幕尺寸，请重新连接。");
-            return @"{""id"":1,""command"":""register"",""name"":""DroidDeck Touch"",""vid"":4617,""pid"":4512,""bus"":""usb"",""configuration"":["
+            return @"{""id"":1,""command"":""register"",""name"":""" + registration.Name +
+                @""",""vid"":4617,""pid"":4512,""bus"":""usb"",""configuration"":["
                 + @"{""type"":""UI_SET_EVBIT"",""data"":[1,3]},{""type"":""UI_SET_KEYBIT"",""data"":[330,325]},"
                 + @"{""type"":""UI_SET_ABSBIT"",""data"":[0,1,47,53,54,57]},{""type"":""UI_SET_PROPBIT"",""data"":[1]}],""abs_info"":["
                 + String.Join(",", Axis(0, maxX, 18), Axis(1, maxY, 18), Axis(47, SlotCount - 1, 0),
@@ -43,6 +81,7 @@ public sealed class TouchBridge : IDisposable
     }
 
     private readonly object gate = new object();
+    private readonly TouchRegistration registration = new TouchRegistration();
     private readonly Contact[] contacts = new Contact[SlotCount];
     // Keep the oldest finger as the source of the legacy ABS_X / ABS_Y axes.
     private readonly List<int> order = new List<int>(SlotCount);
@@ -72,7 +111,7 @@ public sealed class TouchBridge : IDisposable
         process = new Process();
         frames = new BlockingCollection<string>();
         output = frames.Add;
-        process.StartInfo = new ProcessStartInfo(Adb, "-s \"" + serial + "\" shell -T uinput -")
+        process.StartInfo = new ProcessStartInfo(Adb, "-s \"" + serial + "\" shell -T \"" + registration.Command + "\"")
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -86,7 +125,9 @@ public sealed class TouchBridge : IDisposable
         process.StartInfo.EnvironmentVariables.Remove("ADB_SERVER_SOCKET");
         process.StartInfo.EnvironmentVariables.Remove("ANDROID_ADB_SERVER_ADDRESS");
         process.StartInfo.EnvironmentVariables.Remove("ANDROID_ADB_SERVER_PORT");
-        process.OutputDataReceived += ReadLine;
+        process.EnableRaisingEvents = true;
+        process.Exited += delegate { registration.End(); };
+        process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { registration.Receive(e.Data); };
         process.ErrorDataReceived += ReadLine;
         try
         {
@@ -94,7 +135,7 @@ public sealed class TouchBridge : IDisposable
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             input = process.StandardInput.BaseStream;
-            Send(Registration + "\n");
+            frames.Add(Registration + "\n");
             writer = new Thread(WriteLoop) { IsBackground = true, Name = "TouchBridge" };
             writer.Start();
         }
@@ -117,6 +158,15 @@ public sealed class TouchBridge : IDisposable
         get { lock (gate) return !disposed && !failed && (process == null || !process.HasExited); }
     }
 
+    internal bool WaitUntilReady()
+    {
+        if (process == null) return Alive;
+        if (registration.Wait(1500) && Alive) return true;
+        // Do not keep a partially registered device alongside basic mouse mode.
+        Dispose();
+        return false;
+    }
+
     private void Send(string message)
     {
         byte[] bytes = utf8.GetBytes(message);
@@ -137,6 +187,7 @@ public sealed class TouchBridge : IDisposable
         catch (Exception ex)
         {
             failed = true;
+            registration.End();
             Trace.WriteLine("TouchBridge: " + ex.Message);
         }
     }
@@ -266,6 +317,7 @@ public sealed class TouchBridge : IDisposable
             if (disposed) return;
             ReleaseAll();
             disposed = true;
+            registration.End();
             if (process == null) return;
             frames.CompleteAdding();
         }

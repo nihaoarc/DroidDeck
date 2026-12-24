@@ -16,9 +16,11 @@ internal sealed class PhoneProbe : IDisposable
         internal readonly int? Milliseconds;
         internal readonly bool? Awake, Locked;
         internal readonly long? LastWake, LastSleep;
+        internal readonly int Rotation;
         internal readonly long Timestamp = Stopwatch.GetTimestamp();
 
-        internal Sample(long sequence, int? milliseconds, bool? awake, bool? locked, long? lastWake, long? lastSleep)
+        internal Sample(long sequence, int? milliseconds, bool? awake, bool? locked, long? lastWake, long? lastSleep,
+                        int rotation = -1)
         {
             Sequence = sequence;
             Milliseconds = milliseconds;
@@ -26,20 +28,28 @@ internal sealed class PhoneProbe : IDisposable
             Locked = locked;
             LastWake = lastWake;
             LastSleep = lastSleep;
+            Rotation = rotation;
         }
     }
 
-    // The first newline requests a round trip only. Wait for a second newline
-    // before collecting state, so dumpsys and shell startup never enter the RTT.
+    internal const string RotationCommand =
+        "dumpsys -t 1 input 2>/dev/null | grep -m1 -E '(Viewport INTERNAL:.*orientation=|SurfaceOrientation:[[:space:]]*)[0-3]([^0-9]|$)' " +
+        "|| dumpsys -t 1 display 2>/dev/null | grep -m1 -E '^[[:space:]]*mCurrentOrientation=[0-3]([^0-9]|$)'";
+
+    // Measure RTT before requesting state. Only a second line containing 'r'
+    // asks the same shell to collect orientation as well.
     private const string Command =
         "echo ready; while read line; do echo pong; read line || break; " +
         "dumpsys power 2>/dev/null | grep -E '^[[:space:]]*(mWakefulness|mLastWakeTime|mLastSleepTime)='; " +
-        "dumpsys window policy 2>/dev/null | grep -E '^[[:space:]]*showing='; echo end; done";
+        "dumpsys window policy 2>/dev/null | grep -E -A 5 '^[[:space:]]*(Keyguard(ServiceDelegate|StateMonitor):?[[:space:]]*$|" +
+        "(mKeyguardShowing|mShowingLockscreen|isStatusBarKeyguard)=)'; " +
+        "if [ x$line = xr ]; then " + RotationCommand + "; fi; echo end; done";
 
     private readonly string serial;
     private readonly object gate = new object();
     private readonly CancellationTokenSource stop = new CancellationTokenSource();
-    private bool started;
+    private bool started, trackRotation;
+    private long rotationRetry;
     private volatile bool disposed;
     private volatile Sample latest;
     private long sequence;
@@ -61,11 +71,12 @@ internal sealed class PhoneProbe : IDisposable
         }
     }
 
-    internal void Start()
+    internal void Start(bool trackOrientation = true)
     {
         lock (gate)
         {
             if (started || disposed) return;
+            trackRotation = trackOrientation;
             var worker = new Thread(Run) { IsBackground = true, Name = "DroidDeck phone monitor" };
             worker.Start();
             started = true;
@@ -80,15 +91,47 @@ internal sealed class PhoneProbe : IDisposable
         return Int64.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out value) ? (long?)value : null;
     }
 
+    private static bool? Keyguard(string text)
+    {
+        // 'showing' also occurs in unrelated policy sections. Only accept
+        // direct fields of a keyguard block and prefer those to fallback flags.
+        int header = -1, child = -1;
+        using (var reader = new StringReader(text))
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                string field = line.TrimStart();
+                int indent = line.Length - field.Length;
+                if (Regex.IsMatch(field, @"^Keyguard(ServiceDelegate|StateMonitor):?\s*$"))
+                {
+                    header = indent;
+                    child = -1;
+                    continue;
+                }
+                if (header < 0) continue;
+                if (indent <= header || (child >= 0 && indent != child) || !field.Contains("="))
+                {
+                    header = -1;
+                    continue;
+                }
+                child = indent;
+                Match value = Regex.Match(field, @"^(?:showing|mShowing)=(true|false)(?=\s|$)");
+                if (value.Success) return value.Groups[1].Value == "true";
+            }
+        }
+        Match flag = Regex.Match(text, @"(?m)^[ \t]*(?:mKeyguardShowing|mShowingLockscreen|isStatusBarKeyguard)=(true|false)(?=\s|$)");
+        return flag.Success ? (bool?)(flag.Groups[1].Value == "true") : null;
+    }
+
     internal static Sample Parse(long sequence, int milliseconds, string text)
     {
         // Some ROMs append a second numeric mWakefulness value.
         string state = Regex.Match(text, @"(?m)^[ \t]*mWakefulness=(Awake|Asleep|Dozing)(?=\s|$)").Groups[1].Value;
         bool? awake = state.Length == 0 ? (bool?)null : state == "Awake";
-        bool? locked = null;
-        foreach (Match match in Regex.Matches(text, @"(?m)^[ \t]*showing=(true|false)(?=\s|$)"))
-            locked = locked == true || match.Groups[1].Value == "true";
-        return new Sample(sequence, milliseconds, awake, locked, Uptime(text, "mLastWakeTime"), Uptime(text, "mLastSleepTime"));
+        var display = Regex.Match(text, @"(?m)^[ \t]*(?:Viewport INTERNAL:|SurfaceOrientation:|mCurrentOrientation=)[^\r\n]*");
+        return new Sample(sequence, milliseconds, awake, Keyguard(text), Uptime(text, "mLastWakeTime"),
+            Uptime(text, "mLastSleepTime"), Program.ParseRotation(display.Value));
     }
 
     private void Run()
@@ -136,6 +179,8 @@ internal sealed class PhoneProbe : IDisposable
                 timeout.CancelAfter(3000);
                 if (output.ReadLine() != "ready") throw new IOException();
                 var watch = new Stopwatch();
+                var rotationAge = new Stopwatch();
+                int revision = -1;
                 while (!stop.IsCancellationRequested)
                 {
                     timeout.CancelAfter(2500);
@@ -144,6 +189,19 @@ internal sealed class PhoneProbe : IDisposable
                     input.Flush();
                     if (output.ReadLine() != "pong") throw new IOException();
                     int milliseconds = (int)Math.Round(watch.Elapsed.TotalMilliseconds);
+                    // Flips by 180 degrees do not necessarily change the texture.
+                    int texture = Program.Revision;
+                    bool changed = texture != revision;
+                    bool rotate = trackRotation && Stopwatch.GetTimestamp() >= rotationRetry &&
+                        (changed || latest == null || (latest.Awake != false &&
+                        (!rotationAge.IsRunning || rotationAge.ElapsedMilliseconds >= 2500)));
+                    if (rotate)
+                    {
+                        // If the shell stalls during this request, the next client
+                        // will still report power and RTT while rotation backs off.
+                        rotationRetry = Stopwatch.GetTimestamp() + 15 * Stopwatch.Frequency;
+                        input.WriteByte((byte)'r');
+                    }
                     input.WriteByte(10);
                     input.Flush();
                     var fields = new StringBuilder();
@@ -157,6 +215,18 @@ internal sealed class PhoneProbe : IDisposable
                     if (timeout.IsCancellationRequested) throw new IOException();
                     latest = Parse(++sequence, milliseconds, fields.ToString());
                     int period = latest.Awake == false ? 1800 : 1000;
+                    if (rotate)
+                    {
+                        rotationRetry = 0;
+                        revision = texture;
+                        rotationAge.Restart();
+                        int angle = latest.Rotation;
+                        if (angle < 0 ? changed : angle != DeviceScreen.ResolveRotation(angle, Program.Video))
+                        {
+                            rotationAge.Reset();
+                            if (latest.Awake != false) period = 650;
+                        }
+                    }
                     if (stop.Token.WaitHandle.WaitOne(Math.Max(100, period - (int)watch.ElapsedMilliseconds))) break;
                 }
             }

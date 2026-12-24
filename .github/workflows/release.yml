@@ -15,12 +15,12 @@ concurrency:
 
 jobs:
   release:
-    # Only the v1.1.1 -> v1.1.2 release push may run without a manual dispatch.
+    # Only the v1.1.2 -> v1.1.3 release push may run without a manual dispatch.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.before == '1c81dfd1a8c1cd4bfccc8138df0113a61e26c6e1' &&
-        startsWith(github.event.head_commit.message, 'DroidDeck 1.1.2: ')))
+       (github.event.before == 'ae0a4caba7e56cba467bae77abc423e4801b8709' &&
+        startsWith(github.event.head_commit.message, 'DroidDeck 1.1.3: ')))
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -57,11 +57,12 @@ jobs:
 
           在 Android 11 或更高版本手机上开启「开发者选项 → 无线调试」，用「使用二维码配对设备」扫描电脑二维码。也支持六位配对码和手动连接。
 
-          ### v1.1.2 唤醒刷新与实时监测
+          ### v1.1.3 底栏精简与唤醒修复
 
-          - **唤醒刷新**　手机从锁屏恢复后，自动重启当前投屏画面一次。窗口会短暂消失，原有画质、帧率上限和游戏模式会保留。最小化或打开工具时会稍后刷新。
-          - **实时帧率**　底栏显示电脑端实际渲染的 FPS。静止画面可能降到 0。窗口较窄时可从「工具」查看。
-          - **实时延迟**　显示电脑与手机之间的 ADB 往返毫秒数，不含视频编解码和屏幕显示耗时。暂无数据时显示「—」。
+          - **精简底栏**　只保留最近任务、主页、返回和「工具」。实时 FPS 与 ADB 往返延迟移到工具菜单顶部，关闭菜单后仍会监测。
+          - **锁屏唤醒**　修复锁屏误判，兼容缺少部分电源状态的手机。最大化投屏唤醒刷新后，点击「还原」可回到原来的窗口大小。
+          - **反控与旋转**　触控设备就绪后即可开始投屏，注册失败或超时会切换到基础鼠标模式。方向检测复用常驻连接，不再占用导航按键的通信通道。
+          - **文件互传**　中断接收时尝试将本次电脑端的临时文件移入回收站。手机端增加旧版安卓的防覆盖重命名兼容处理。
 
           如果手机系统限制了锁屏状态读取，自动刷新可能不可用。无线调试断开时仍需先恢复连接。
 
@@ -74,4 +75,4 @@ jobs:
           `DroidDeck-dependency-sources.zip` 是第三方组件源码，运行时无需下载。程序未签名，可对照 `SHA256SUMS.txt` 验证。
           '@
           $notes | Set-Content -LiteralPath build/release.md -Encoding utf8
-          gh release create $tag dist/DroidDeck.exe dist/SHA256SUMS.txt dist/DroidDeck-dependency-sources.zip --target $env:GITHUB_SHA --title "DroidDeck $tag · 安卓无线投屏与键鼠反控便携版" --notes-file build/release.md
+          gh release create $tag dist/DroidDeck.exe dist/SHA256SUMS.txt dist/DroidDeck-dependency-sources.zip --target $env:GITHUB_SHA --title "DroidDeck $tag · 安卓无线投屏与键鼠反控便携版" --notes-file build/release.md --latest

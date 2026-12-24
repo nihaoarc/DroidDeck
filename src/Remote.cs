@@ -20,7 +20,7 @@ using System.Windows.Controls.Primitives;
 
 [assembly:AssemblyTitle("DroidDeck")]
 [assembly:AssemblyProduct("DroidDeck")]
-[assembly:AssemblyVersion("1.1.2.0")]
+[assembly:AssemblyVersion("1.1.3.0")]
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int left,top,right,bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
@@ -72,17 +72,13 @@ static class Program
         return match.Success ? Int32.Parse(match.Groups[1].Value) : -1;
     }
 
-    public static int ReadRotation()
-    {
-        string prefix = "-s " + Target + " shell ";
-        int angle = ParseRotation(PhoneLink.Adb(prefix + "\"dumpsys input | grep -m1 -E 'Viewport INTERNAL:|SurfaceOrientation:'\""));
-        return angle >= 0 ? angle : ParseRotation(PhoneLink.Adb(prefix + "\"dumpsys display | grep -m1 mCurrentOrientation\""));
-    }
-
     private static bool ConfigureDisplay()
     {
-        if (!DeviceScreen.Configure(PhoneLink.Adb("-s " + Target + " shell wm size"))) return false;
-        Rotation = Math.Max(ReadRotation(), 0);
+        string shell = "-s " + Target + " shell ";
+        string display = PhoneLink.Adb(shell + "\"wm size; " + PhoneProbe.RotationCommand + "\"");
+        // A slow input service must not make the mandatory size check fail.
+        if (!DeviceScreen.Configure(display) && !DeviceScreen.Configure(PhoneLink.Adb(shell + "wm size"))) return false;
+        Rotation = Math.Max(ParseRotation(display), 0);
         Video = Rotation % 2 == 0 ? DeviceScreen.Width * 10000 + DeviceScreen.Height :
                                      DeviceScreen.Height * 10000 + DeviceScreen.Width;
         return true;
@@ -137,9 +133,8 @@ static class Program
         using (var bridge = new TouchBridge(Target))
         using (var probe = new PhoneProbe(Target))
         {
-            probe.Start();
-            Thread.Sleep(620);
-            bool multi = bridge.Alive, resumeGame = false;
+            bool multi = bridge.WaitUntilReady(), resumeGame = false;
+            probe.Start(multi);
             // A wake or settings change restarts just the viewer, preserving the selected
             // transport, touch device and the current session's retry budget.
             var settings = VideoSettings.Load(Root);
@@ -247,7 +242,10 @@ static class Program
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         AppDomain.CurrentDomain.AssemblyResolve += Portable.Resolve;
         bool created;
-        using (var mutex = new Mutex(true, @"Local\DroidDeck_Main_v1", out created))
+        // Offline packaging checks can run beside a viewer. Live probes still
+        // share the viewer's single-instance guard.
+        string instance = check && args[0] == "--check" ? @"Local\DroidDeck_Check_v1" : @"Local\DroidDeck_Main_v1";
+        using (var mutex = new Mutex(true, instance, out created))
         {
             if (!created)
             {

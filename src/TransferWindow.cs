@@ -295,13 +295,16 @@ internal sealed partial class TransferWindow : Window, Forms.IWin32Window
             Message("已传输 " + completed.Count + " 个文件\n" + (completed.Count == 1 ? completed[0] : destination));
             status.ToolTip = String.Join("\n", completed);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
-            if (!closed) Message("已取消，已完成 " + completed.Count + " / " + names.Length + "。\n" + destination);
+            string warning = PhoneFiles.PartialWarning(ex);
+            if (!closed) Message("已取消，已完成 " + completed.Count + " / " + names.Length + "。" +
+                (warning.Length == 0 ? "\n" + destination : warning), warning.Length > 0);
         }
         catch (Exception ex)
         {
-            if (!closed) Message("传输停止，已完成 " + completed.Count + " / " + names.Length + "。 " + ex.Message + "\n" + current, true);
+            if (!closed) Message("传输停止，已完成 " + completed.Count + " / " + names.Length + "。 " +
+                ex.Message + PhoneFiles.PartialWarning(ex) + "\n" + current, true);
         }
         finally { End(); }
         if (completed.Count == names.Length && destination == PhoneFiles.Inbox &&

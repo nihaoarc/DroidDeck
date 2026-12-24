@@ -16,6 +16,7 @@ public sealed class GameBind
 
 public sealed class GameMap
 {
+    private static readonly XmlSerializer Serializer = new XmlSerializer(typeof(GameMap));
     // Missing XML coordinates must not turn into a valid zero after FitStick.
     public double X = Double.NaN, Y = Double.NaN, Radius;
     public int[] Keys = new int[4];
@@ -199,7 +200,7 @@ public sealed class GameMap
                 if (input.Length > 65536) return null;
                 using (var reader = XmlReader.Create(input, options))
                 {
-                    var map = (GameMap)new XmlSerializer(typeof(GameMap)).Deserialize(reader);
+                    var map = (GameMap)Serializer.Deserialize(reader);
                     if (map == null || !Between(map.X, 0, 1) || !Between(map.Y, 0, 1))
                         return null;
                     map.FitStick(landscape, map.X, map.Y);
@@ -231,7 +232,7 @@ public sealed class GameMap
         {
             var settings = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
             using (var writer = XmlWriter.Create(buffer, settings))
-                new XmlSerializer(typeof(GameMap)).Serialize(writer, snapshot);
+                Serializer.Serialize(writer, snapshot);
             bytes = buffer.ToArray();
         }
         // Rotate a valid primary atomically. Never replace a good backup with unreadable XML.

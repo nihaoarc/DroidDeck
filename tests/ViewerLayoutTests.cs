@@ -35,6 +35,38 @@ internal static class ViewerLayoutTests
         return new Rectangle(p.x, p.y, r.right, r.bottom);
     }
 
+    static void RestoreBounds()
+    {
+        var left = new Rectangle(-1920, 40, 1920, 1040);
+        var original = new Rectangle(-1320, 100, 378, 825);
+        var bounds = new ViewerBounds();
+        bounds.Observe(original, left, 96, false, false);
+        bounds.Observe(left, left, 96, true, false);
+        bounds.Observe(new Rectangle(-32000, -32000, 160, 30), left, 96, false, true);
+        Func<Rectangle> noLookup = delegate { throw new Exception("Lost cached normal bounds"); };
+        var first = bounds.Restore(left, 96, true, noLookup);
+        Require(first.Maximized && new Rectangle(first.X, first.Y, first.Width, first.Height) == original,
+            "maximized or minimized size replaced normal bounds");
+        var reopened = new ViewerBounds();
+        reopened.Observe(original, left, 96, false, false);
+        var second = reopened.Restore(left, 96, true, noLookup);
+        Require(second.Maximized && second.Width == original.Width && second.Height == original.Height,
+            "second wake before activation lost dimensions");
+        var other = new Rectangle(0, 0, 2560, 1392);
+        var system = new Rectangle(80, 100, 567, 1237);
+        Require(bounds.Restore(left, 144, true, () => system).Width == system.Width,
+            "DPI changed on same screen");
+        Require(bounds.Restore(other, 96, true, () => system).X == system.X,
+            "move between screens at same DPI");
+        var early = new ViewerBounds();
+        early.Observe(other, other, 144, true, false);
+        Require(early.Restore(other, 144, true, () => system).Width == system.Width,
+            "first sample maximized");
+        Require(early.Restore(other, 144, true, () => Rectangle.Empty).Width == 0,
+            "unavailable placement must not reuse fullscreen size");
+        Console.WriteLine("PASS wake respects normal bounds, deferred maximization and DPI changes");
+    }
+
     static void HiddenWindow()
     {
         // Create the native handle only. No phone, visible window or focus change.
@@ -52,6 +84,16 @@ internal static class ViewerLayoutTests
             Require(ViewerLayout.Reserve(handle, before, work, dpi), "native placement");
             var after = Client(handle);
             Require(after.Bottom + ViewerLayout.BarPixels(dpi) <= work.Bottom, "native client not fitted");
+            var screen = System.Windows.Forms.Screen.FromHandle(handle);
+            Require(Native.SetWindowPos(handle, IntPtr.Zero, screen.WorkingArea.Left + 32,
+                screen.WorkingArea.Top + 32, 400, 580, 0x0014), "position hidden viewer");
+            var placement = ViewerBounds.ReadNormal(handle, screen, (int)Native.GetDpiForWindow(handle));
+            Require(placement.Width > 0 && placement.Width < 400 && placement.Height > 0 &&
+                placement.Height < 580 && !Native.IsWindowVisible(handle), "native restore client from outer frame");
+            var current = Client(handle);
+            var pending = new ViewerBounds().Capture(handle, true);
+            Require(pending.Maximized && new Rectangle(pending.X, pending.Y, pending.Width, pending.Height) == current,
+                "deferred maximize keeps the actual normal client size");
         }
         finally { window.Close(); }
     }
@@ -71,6 +113,7 @@ internal static class ViewerLayoutTests
             Fit(new Rectangle(area.Left, area.Top + chrome, area.Width, h), area, chrome, dpi, true);
             Fit(new Rectangle(area.Left, area.Bottom - 350, 900, 460), area, chrome, dpi, false);
         }
+        RestoreBounds();
         HiddenWindow();
         using (var sink = new TouchBridge(delegate(string _) {}))
         {

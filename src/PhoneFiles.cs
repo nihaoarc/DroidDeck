@@ -13,10 +13,14 @@ internal sealed class PhoneFiles
 {
     internal const string Root = "/sdcard";
     internal const string Inbox = Root + "/Download/DroidDeck";
+    const string Incoming = ".DroidDeck-incoming";
+    const string CheckIncoming = "[ ! -L \"$d\" ] && [ -d \"$d\" ]";
     const int ControlTimeout = 20000, FileTimeout = 1800000;
     const string ConnectionError = "文件操作失败，请检查手机连接、存储权限和剩余空间。";
+    const string PartialPath = "DroidDeck.PartialPath";
     readonly string target;
     readonly Func<string, Stream, int, CancellationToken, string> run;
+    readonly Func<string, bool> recycle;
 
     internal sealed class Entry
     {
@@ -27,12 +31,14 @@ internal sealed class PhoneFiles
 
     internal PhoneFiles(string serial) : this(serial, Run) { }
 
-    internal PhoneFiles(string serial, Func<string, Stream, int, CancellationToken, string> runner)
+    internal PhoneFiles(string serial, Func<string, Stream, int, CancellationToken, string> runner,
+        Func<string, bool> recycler = null)
     {
         if (!PhoneLink.IsEndpoint(serial) && !PhoneLink.IsMdnsId(serial))
             throw new InvalidOperationException("请先连接手机。");
         target = "-s " + serial + " ";
         run = runner;
+        recycle = recycler ?? PartialRecycle.Move;
     }
 
     static string Run(string args, Stream destination, int timeout, CancellationToken token)
@@ -146,7 +152,7 @@ internal sealed class PhoneFiles
                 !Int64.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out size) ||
                 !Valid(parts[2])) continue;
             bool directory = row[0] == 'd';
-            if (!directory && folder == Inbox && IsPartial(parts[2])) continue;
+            if (folder == Inbox && (directory ? parts[2] == Incoming : IsPartial(parts[2]))) continue;
             entries.Add(new Entry { Name = parts[2], IsDirectory = directory, Size = directory ? 0 : size });
         }
         entries.Sort(delegate(Entry a, Entry b) {
@@ -182,6 +188,54 @@ internal sealed class PhoneFiles
 
     static string PartialName() { return ".DroidDeck-" + Guid.NewGuid().ToString("N") + ".part"; }
 
+    internal static string PartialWarning(Exception error)
+    {
+        string path = error.Data[PartialPath] as string;
+        return path == null ? "" : "\n临时文件未能移入回收站，请检查 " + path;
+    }
+
+    string SelectMove(string temp, CancellationToken token, out bool staged)
+    {
+        // Probe both parsers without touching a file. A child of /dev/null cannot
+        // exist. Only an option-aware mv reaches the operand and reports its name.
+        string result = Execute(Shell(Enter(Inbox, true) + "t=" + temp + "; " +
+            "[ ! -e $t ] && [ ! -L $t ] || exit 1; " +
+            "supports() { case $(\"$@\" /dev/null/$t /dev/null/$t 2>&1) in " +
+            "*$t*) return 0;; *) return 1;; esac; }; " +
+            "if supports mv -n -T; then printf mv; elif supports toybox mv -n -T; then printf toybox; " +
+            "else if supports mv -n; then m=legacy; elif supports toybox mv -n; then m=legacytoybox; " +
+            "else printf unsupported; exit 0; fi; d=./" + Incoming + "; " +
+            "if [ ! -L \"$d\" ] && mkdir -p \"$d\" && " + CheckIncoming + "; " +
+            "then printf '%s' \"$m\"; else printf blocked; fi; fi"), token);
+        staged = result == "legacy" || result == "legacytoybox";
+        if (result == "mv") return "mv -n -T";
+        if (result == "toybox") return "toybox mv -n -T";
+        if (staged) return result == "legacy" ? "mv -n" : "toybox mv -n";
+        if (result == "blocked")
+            throw new InvalidOperationException("手机中转目录不可用，请检查 " + Inbox + "/" + Incoming + "。");
+        throw new InvalidOperationException("手机不支持防覆盖重命名（mv -n），已停止发送。");
+    }
+
+    static string Publish(string temp, string stem, string ext, long size, string move, bool staged)
+    {
+        // Older mv lacks -T. Assign the basename under our own directory, then
+        // pass the inbox itself as the destination so mv never interprets a
+        // newly-created same-name directory in the inbox as a destination.
+        string rename = staged ?
+            CheckIncoming + " && " + move + " $t \"$d/$n\" && absent $t && " +
+            CheckIncoming + " && complete \"$d/$n\" && absent \"./$n\" && " +
+            move + " \"$d/$n\" . && " + CheckIncoming + " && absent \"$d/$n\"" :
+            move + " $t \"./$n\" && absent $t";
+        return Enter(Inbox) + "t=" + temp + "; s=" + Quote(stem) + "; e=" + Quote(ext) +
+            "; absent() { [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; }; " +
+            "complete() { [ ! -L \"$1\" ] && [ -f \"$1\" ] && [ \"$(stat -c %s \"$1\")\" = " +
+            size.ToString(CultureInfo.InvariantCulture) + " ]; }; complete $t || exit 1; " +
+            (staged ? "d=./" + Incoming + "; " + CheckIncoming + " || exit 1; " : "") +
+            "i=0; n=\"$s$e\"; while ! absent \"./$n\"" + (staged ? " || ! absent \"$d/$n\"" : "") +
+            "; do i=$((i+1)); [ $i -le 9999 ] || exit 1; n=\"$s ($i)$e\"; done; " +
+            rename + " && complete \"./$n\" && printf '%s' \"$n\"";
+    }
+
     internal string Send(string localPath, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -195,15 +249,11 @@ internal sealed class PhoneFiles
             if (IsPartial(file.Name)) stem += " (1)";
             using (var source = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                Execute(Shell(Enter(Inbox, true) + "[ ! -e " + temp + " ] && [ ! -L " + temp + " ]"), token);
+                bool staged;
+                string move = SelectMove(temp, token, out staged);
                 Execute("push \"" + file.FullName + "\" " + Inbox + "/" + temp, token, null, true);
                 // Publish only a complete upload. Do the collision loop on the phone in one round trip.
-                string publish = Enter(Inbox) + "t=" + temp + "; s=" + Quote(stem) + "; e=" + Quote(ext) +
-                    "; [ ! -L $t ] && [ -f $t ] && [ \"$(stat -c %s $t)\" = " +
-                    source.Length.ToString(CultureInfo.InvariantCulture) + " ] || exit 1; " +
-                    "i=0; n=\"$s$e\"; while [ -e \"./$n\" ] || [ -L \"./$n\" ]; do " +
-                    "i=$((i+1)); [ $i -le 9999 ] || exit 1; n=\"$s ($i)$e\"; done; " +
-                    "mv -nT $t \"./$n\" && [ ! -e $t ] && printf '%s' \"$n\"";
+                string publish = Publish(temp, stem, ext, source.Length, move, staged);
                 string name = Execute(Shell(publish), token);
                 if (!Valid(name)) throw new InvalidOperationException("无法确认手机上的文件名，请刷新接收目录。");
                 return Inbox + "/" + name;
@@ -225,6 +275,7 @@ internal sealed class PhoneFiles
         // Require a final marker after successful cat, even for empty files.
         string script = "{ " + Enter(folder) + "f=" + Quote("./" + file.Name) +
             "; [ ! -L \"$f\" ] && [ -f \"$f\" ] && cat \"$f\" && printf .; } 2>/dev/null";
+        PartialRecycle partial = null;
         try
         {
             string dir = Path.GetFullPath(localFolder);
@@ -233,7 +284,9 @@ internal sealed class PhoneFiles
             string stem = Stem(WindowsName(file.Name), 251 - dir.Length, false, out ext);
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
+                partial = new PartialRecycle(stream);
                 Execute("exec-out \"" + script.Replace("\"", "\\\"") + "\"", token, stream, true);
+                token.ThrowIfCancellationRequested();
                 if (stream.Length - 1 != file.Size || stream.Seek(-1, SeekOrigin.End) != file.Size ||
                     stream.ReadByte() != '.')
                     throw new InvalidOperationException("文件未完整接收，请刷新手机目录后重试。");
@@ -250,8 +303,13 @@ internal sealed class PhoneFiles
             }
             throw new InvalidOperationException("同名文件过多，请更换保存目录。");
         }
-        catch (OperationCanceledException) { throw; }
-        catch (InvalidOperationException) { throw; }
-        catch (Exception) { throw new InvalidOperationException("无法写入电脑，请检查保存目录、权限和剩余空间。"); }
+        catch (Exception ex)
+        {
+            Exception error = ex is OperationCanceledException || ex is InvalidOperationException ? ex :
+                new InvalidOperationException("无法写入电脑，请检查保存目录、权限和剩余空间。", ex);
+            if (partial != null && !partial.TryMove(recycle)) error.Data[PartialPath] = partial.PathName;
+            if (error == ex) throw;
+            throw error;
+        }
     }
 }
