@@ -115,6 +115,8 @@ internal static class ViewerLayoutTests
         }
         RestoreBounds();
         HiddenWindow();
+        ControllerWindows();
+        ScreenLayer.CheckPointerMessages();
         using (var sink = new TouchBridge(delegate(string _) {}))
         {
             var layer = new ScreenLayer(IntPtr.Zero, sink);
@@ -123,10 +125,99 @@ internal static class ViewerLayoutTests
         }
         Console.WriteLine("PASS toolbar at 5 DPI values, 3 work areas, native placement and last-row hit test");
     }
+
+    static void ControllerWindows()
+    {
+        using (var sink = new TouchBridge(delegate(string _) {}))
+        foreach (bool multi in new[] {false, true})
+        {
+            var layer = new ScreenLayer(IntPtr.Zero, multi ? sink : null);
+            try
+            {
+                var handle = new WindowInteropHelper(layer).EnsureHandle();
+                Require(!Native.IsWindowVisible(handle) && !layer.ShowActivated, "hidden controller check");
+                Require(layer.AllowsTransparency && layer.WindowStyle == WindowStyle.None, "no second frame");
+                Require(layer.CheckController(multi), "mouse target, title or window style");
+            }
+            finally { layer.Close(); }
+        }
+        Console.WriteLine("PASS selectable controller in normal and game modes, basic toolbar stays passive");
+        Console.WriteLine("PASS controller keyboard activation, passive right click, IME client and game input cancellation");
+    }
 }
 
 public sealed partial class ScreenLayer
 {
+    internal static void CheckPointerMessages()
+    {
+        var frames = new System.Collections.Generic.List<string>();
+        int video = Program.Video, rotation = Program.Rotation;
+        using (var sink = new TouchBridge(frames.Add))
+        {
+            var layer = new ScreenLayer(IntPtr.Zero, sink);
+            try
+            {
+                int w = DeviceScreen.Width, h = DeviceScreen.Height;
+                Program.Video = w * 10000 + h;
+                Program.Rotation = 0;
+                layer.cw = w + 40;
+                layer.ch = h;
+                layer.scale = 144;
+                frames.Clear();
+                if (layer.VideoPointer(LeftDown, true, 19, 0) || layer.VideoPointer(LeftDown, true, 20, h) ||
+                    frames.Count != 0) throw new Exception("black bars and toolbar are outside the video");
+                if (!layer.VideoPointer(LeftDown, true, 30, 24) || !layer.down ||
+                    frames.Count != 1 || !frames[0].Contains("3,53,10,3,54,24,")) throw new Exception("client pixel mapping");
+                layer.lastMove = -10;
+                layer.HandlePointer(MouseMoveMessage, new IntPtr(1), new IntPtr((60 << 16) | 70));
+                layer.HandlePointer(LeftUp, IntPtr.Zero, new IntPtr((h << 16) | 0xfffd));
+                if (layer.down || frames.Count != 4 || !frames[1].Contains("3,53,50,3,54,60,") ||
+                    !frames[2].Contains("3,53,0,3,54," + (h - 1) + ",") || !frames[3].Contains("3,57,-1") ||
+                    layer.HandlePointer(LeftUp, IntPtr.Zero, IntPtr.Zero))
+                    throw new Exception("drag, signed coordinates or single release");
+                foreach (int message in new[] { CaptureChanged, CancelMode, MouseMoveMessage })
+                {
+                    frames.Clear();
+                    layer.VideoPointer(LeftDouble, true, 70, 60);
+                    layer.HandlePointer(message, IntPtr.Zero, IntPtr.Zero);
+                    if (layer.down || frames.Count != 2 || !frames[1].Contains("3,57,-1"))
+                        throw new Exception("cancel interrupted gesture");
+                }
+            }
+            finally { layer.Close(); Program.Video = video; Program.Rotation = rotation; }
+        }
+        Console.WriteLine("PASS controller clicks, drag outside, double click, lost capture and cancellation");
+    }
+
+    internal bool CheckController(bool multi)
+    {
+        if (ShowInTaskbar != multi || pad.IsHitTestVisible != multi) return false;
+        foreach (int mouse in new[] { LeftDown, 0x204, 0x207 })
+        {
+            bool handled = false;
+            var result = Hook(hwnd, 0x21, IntPtr.Zero, new IntPtr(mouse << 16), ref handled);
+            if (!handled || result.ToInt32() != (multi && mouse == LeftDown ? 1 : 3)) return false;
+        }
+        if ((inputClient != null) != multi) return false;
+        if (!multi) return Title == "DroidDeck 导航" &&
+            (Native.GetWindowLong(hwnd,-20) & (ToolWindow|NoActivate)) == (ToolWindow|NoActivate);
+        if (!inputClient.Focusable || inputClient.IsHitTestVisible ||
+            !System.Windows.Input.InputMethod.GetIsInputMethodEnabled(inputClient)) return false;
+        // Hidden windows never read the real desktop clipboard or accept text.
+        readPaste = delegate { throw new Exception("paste while inactive"); };
+        if (DirectedTyping(0x302, IntPtr.Zero, IntPtr.Zero)) return false;
+        foreach (bool play in new[] {false, true, false})
+        {
+            if (play) { CommitText("a中"); directedCtrl = composing = true; }
+            Toggle(play, false);
+            if (characters.Length != 0 || textDelay.IsEnabled || directedCtrl || composing) return false;
+            if (Title != "DroidDeck 反控" || System.Windows.Automation.AutomationProperties.GetName(this) != Title ||
+                Playing != play || GetWindow(hwnd,4) != IntPtr.Zero ||
+                (Native.GetWindowLong(hwnd,-20) & (ToolWindow|NoActivate|8)) != 0) return false;
+        }
+        return true;
+    }
+
     internal bool CheckVideoBounds()
     {
         const int w = 378, h = 825;

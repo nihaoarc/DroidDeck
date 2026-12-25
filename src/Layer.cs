@@ -16,6 +16,8 @@ using System.Windows.Automation;
 using System.Windows.Markup;
 using System.Windows.Controls.Primitives;
 public sealed partial class ScreenLayer:Window {
+ internal const string WindowName="DroidDeck 反控";
+ const int ToolWindow=0x80, NoActivate=0x08000000;
  // Android accessibility global action IDs, shared by the toolbar and mouse.
  const int BackAction=1,HomeAction=2,RecentsAction=3;
  readonly IntPtr owner;
@@ -29,7 +31,7 @@ public sealed partial class ScreenLayer:Window {
  readonly Stopwatch stamp=Stopwatch.StartNew();
  readonly NavigationQueue navigation;
  int x0=-1,y0=-1,cw,ch,scale;
- bool closed,down,scrolling,hasPointer;
+ bool closed,down,scrolling;
  double wheelX,wheelY,wheelTo;
  long lastMove,nextPlacementCheck;
  public bool Failed;
@@ -38,8 +40,9 @@ public sealed partial class ScreenLayer:Window {
   videoSettings=settings;
   navigation=new NavigationQueue(Program.Target,()=>stamp.ElapsedMilliseconds);
   owner=ownerWindow;touch=bridge;WindowStyle=WindowStyle.None;AllowsTransparency=true;
-  Background=Brushes.Transparent;ShowInTaskbar=false;ShowActivated=false;ResizeMode=ResizeMode.NoResize;
-  Title=WindowName;WindowStartupLocation=WindowStartupLocation.Manual;
+  Background=Brushes.Transparent;ShowInTaskbar=touch!=null;ShowActivated=false;ResizeMode=ResizeMode.NoResize;
+  Title=touch!=null?WindowName:"DroidDeck 导航";WindowStartupLocation=WindowStartupLocation.Manual;
+  AutomationProperties.SetName(this,Title);
   Width=1;Height=1;Left=-5000;Top=-5000;UseLayoutRounding=true;
   Content=root;
   // The layered window is hit-test transparent at alpha zero. Leave the video
@@ -47,6 +50,12 @@ public sealed partial class ScreenLayer:Window {
   if(touch!=null){
    pad.Background=new SolidColorBrush(Color.FromArgb(1,0,0,0));
    pad.Cursor=Cursors.Arrow;
+   AutomationProperties.SetName(pad,"手机触控区域");
+   Activated+=delegate{FollowViewerOrder();};
+   StateChanged+=delegate{
+    if(!closed&&WindowState==WindowState.Minimized&&Native.IsWindow(owner)&&!Native.IsIconic(owner))
+     Native.PostMessage(owner,0x0112,new IntPtr(0xF020),IntPtr.Zero); // WM_SYSCOMMAND, SC_MINIMIZE
+   };
   }else pad.IsHitTestVisible=false;
   pad.VerticalAlignment=VerticalAlignment.Top;
   root.Children.Add(pad);
@@ -61,8 +70,8 @@ public sealed partial class ScreenLayer:Window {
   strip.Children.Add(KeyButton("主页",HomeAction,"侧键 2","M10,2 A8,8 0 1 0 10.01,2 Z"));
   strip.Children.Add(KeyButton("返回",BackAction,"侧键 1 或右键","M16,3 L5,9.5 Q3,10.5 5,11.5 L16,18 Q17.5,18.8 17.5,17 L17.5,4 Q17.5,2.2 16,3 Z"));
   SetupGame(strip);
-  pad.MouseDown+=Press;pad.MouseMove+=Motion;pad.MouseUp+=Release;
-  pad.LostMouseCapture+=delegate{EndTouch();};
+  SetupKeyboard();
+  pad.MouseDown+=MouseNavigation;pad.MouseUp+=MouseNavigation;
   pad.MouseWheel+=Wheel;
   scroll.Interval=TimeSpan.FromMilliseconds(12);
   scroll.Tick+=ScrollStep;
@@ -70,13 +79,28 @@ public sealed partial class ScreenLayer:Window {
   sync.Tick+=delegate{Follow();};
   SourceInitialized+=delegate{
    hwnd=new WindowInteropHelper(this).Handle;
-   Native.SetWindowLong(hwnd,-20,Native.GetWindowLong(hwnd,-20)|0x08000000|0x80);
+   if(touch==null)Native.SetWindowLong(hwnd,-20,Native.GetWindowLong(hwnd,-20)|NoActivate|ToolWindow);
    HwndSource.FromHwnd(hwnd).AddHook(Hook);
+   StartClipboard();
   };
-  Closed+=delegate{closed=true;sync.Stop();navigation.Cancel(true);EndTouch();};
+  Closed+=delegate{closed=true;StopClipboard();sync.Stop();navigation.Cancel(true);EndTouch();};
  }
  IntPtr Hook(IntPtr h,int msg,IntPtr w,IntPtr l,ref bool handled){
-  if(msg==0x8){CancelInput();} if(msg==0x21&&!Playing){handled=true;return new IntPtr(3);}
+  if(msg==0x031D&&clipboard!=null)clipboard.LocalChanged(); // WM_CLIPBOARDUPDATE
+  if(msg==0x0002)StopClipboard(); // WM_DESTROY
+  if(msg==0x8)CancelInput(); // WM_KILLFOCUS
+  if(msg==0x21&&!Playing){
+   // A press on the controller can focus the desktop IME. The fallback
+   // toolbar remains passive and lets scrcpy handle its own keyboard.
+   handled=true;
+   return new IntPtr(touch!=null&&editor==null&&toolDialog==null&&
+    ((l.ToInt64()>>16)&0xffff)==LeftDown ? 1 : 3);
+  }
+  if(touch!=null&&DirectedTyping(msg,w,l)){
+   handled=true;
+   return msg==0x109&&w.ToInt64()==0xffff?new IntPtr(1):IntPtr.Zero;
+  }
+  if(touch!=null&&HandlePointer(msg,w,l))handled=true;
   return IntPtr.Zero;
  }
  Button KeyButton(string title,int action,string shortcut,string data){
@@ -91,11 +115,33 @@ public sealed partial class ScreenLayer:Window {
   b.Click+=delegate{Navigate(action);};return b;
  }
  public void Begin(bool resumeGame=false,bool focus=true){
-  new WindowInteropHelper(this).Owner=owner;
+  // Only the click-through toolbar is owned. Window pickers commonly skip
+  // owned windows, even when they have a non-empty title.
+  if(touch==null)new WindowInteropHelper(this).Owner=owner;
   Show();Follow();
   if(closed)return;
   sync.Start();
   if(resumeGame)Toggle(true,focus);
+ }
+ // Keep the two independent windows adjacent without putting the input
+ // surface above other apps. Selecting the controller also brings its video
+ // along. In every other case the video determines the pair's Z position.
+ [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,uint command);
+ void FollowViewerOrder(){
+  const uint previous=3, orderOnly=0x0013, asyncPosition=0x4000;
+  const int topmost=8;
+  if(touch==null||closed||hwnd==IntPtr.Zero||owner==IntPtr.Zero||!IsVisible||WindowState==WindowState.Minimized)return;
+  IntPtr above=GetWindow(owner,previous);
+  if(above==hwnd)return;
+  if(Native.GetForegroundWindow()==hwnd){
+   if(Native.IsWindowVisible(owner)&&!Native.IsIconic(owner))
+    Native.SetWindowPos(owner,hwnd,0,0,0,0,orderOnly|asyncPosition);
+   return;
+  }
+  // HWND_TOP stays within the non-topmost band. Inserting after a topmost
+  // window directly could instead make the controller globally topmost.
+  if(above!=IntPtr.Zero&&(Native.GetWindowLong(above,-20)&topmost)!=0)above=IntPtr.Zero;
+  Native.SetWindowPos(hwnd,above,0,0,0,0,orderOnly);
  }
  void Follow(){
   if(closed)return;
@@ -105,7 +151,15 @@ public sealed partial class ScreenLayer:Window {
   if(Native.IsIconic(owner)||!Native.IsWindowVisible(owner)){
    if(IsVisible){navigation.Cancel();toolMenu.IsOpen=false;CancelInput();Hide();}return;
   }
-  if(!IsVisible){Show();cw=0;}
+  if(!IsVisible){
+   Show();
+   // WPF can keep a hidden HWND minimized even after its managed state is
+   // set back to Normal. Restore the native window before aligning it.
+   if(Native.IsIconic(hwnd))Native.ShowWindow(hwnd,4); // SW_SHOWNOACTIVATE
+   cw=0;
+  }
+  if(down)CheckPointerRelease();
+  FollowViewerOrder();
   Native.R r;var p=new Native.P();
   if(!Native.GetClientRect(owner,out r)||!Native.ClientToScreen(owner,ref p)||r.right<10||r.bottom<10)return;
   if(touch!=null){
@@ -121,7 +175,13 @@ public sealed partial class ScreenLayer:Window {
   var work=System.Windows.Forms.Screen.FromHandle(owner).WorkingArea;
   bool placed=ViewerLayout.Reserve(owner,client,work,dpi);
   nextPlacementCheck=stamp.ElapsedMilliseconds+(placed?750:60);
-  if(!changed)return;
+  if(!changed){
+   // A shell restore can finish after our first SetWindowPos.
+   var origin=new Native.P();
+   Native.R rect;
+   if(Native.ClientToScreen(hwnd,ref origin)&&Native.GetClientRect(hwnd,out rect)&&
+      origin.x==x0&&origin.y==y0&&rect.right==cw&&rect.bottom==ch+ViewerLayout.BarPixels(dpi))return;
+  }
   RememberNormalBounds(client,work,dpi);
   x0=p.x;y0=p.y;cw=r.right;ch=r.bottom;scale=dpi;
   AlignControls(ch,dpi);
@@ -167,7 +227,14 @@ public sealed partial class ScreenLayer:Window {
  bool At(Point q,bool clamp,out int x,out int y){
   return Map(q.X*scale/96.0,q.Y*scale/96.0,cw,ch,Program.Video,Program.Rotation,clamp,out x,out y);
  }
- void FocusOwner(){if(Playing)FocusGame();else if(Native.GetForegroundWindow()!=owner)Native.SetForegroundWindow(owner);}
+ void FocusOwner(){
+  if(Playing)FocusGame();
+  else if(touch!=null&&editor==null&&toolDialog==null)FocusTyping();
+  else if(owner!=IntPtr.Zero&&Native.GetForegroundWindow()!=owner){
+   Native.SetForegroundWindow(owner);
+   FollowViewerOrder();
+  }
+ }
  void Navigate(int action){
   if(closed)return;
   if(relay!=null)relay.Motion();
@@ -188,32 +255,13 @@ public sealed partial class ScreenLayer:Window {
   if(e.RoutedEvent==Mouse.MouseDownEvent)navigate(action);
   return true;
  }
- void Press(object sender,MouseButtonEventArgs e){
-  if(HandleMouseNavigation(e,Navigate))return;
-  if(e.ChangedButton!=MouseButton.Left)return;
-  FocusOwner();EndTouch();int x,y;
-  if(!At(e.GetPosition(pad),false,out x,out y))return;
-  hasPointer=pad.CaptureMouse();down=true;lastMove=0;touch.Down(x,y);e.Handled=true;
- }
- void Motion(object sender,MouseEventArgs e){
-  if(!down)return;
-  if(e.LeftButton!=MouseButtonState.Pressed){EndTouch();return;}
-  if(stamp.ElapsedMilliseconds-lastMove<7)return;
-  lastMove=stamp.ElapsedMilliseconds;
-  int x,y;if(At(e.GetPosition(pad),true,out x,out y)){
-   if(relay!=null)relay.Motion();
-   touch.Move(x,y);
-  }
- }
- void Release(object sender,MouseButtonEventArgs e){
-  if(HandleMouseNavigation(e,Navigate))return;
-  if(e.ChangedButton!=MouseButton.Left||!down)return;
-  int x,y;if(At(e.GetPosition(pad),true,out x,out y))touch.Move(x,y);
-  EndTouch();e.Handled=true;
+ void MouseNavigation(object sender,MouseButtonEventArgs e){
+  HandleMouseNavigation(e,Navigate);
  }
  void EndTouch(){
+  bool release=down;
   scroll.Stop();scrolling=false;down=false;if(touch!=null)touch.Up();
-  if(hasPointer&&pad.IsMouseCaptured){hasPointer=false;pad.ReleaseMouseCapture();}
+  if(release&&hwnd!=IntPtr.Zero&&GetCapture()==hwnd)ReleaseCapture();
  }
  void Wheel(object sender,MouseWheelEventArgs e){
   if(down)return;

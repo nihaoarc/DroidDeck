@@ -20,13 +20,15 @@ internal static class ViewerRelayTests
     // come from the arguments the launcher passes to the real viewer.
     sealed class Session : IDisposable
     {
-        internal readonly ViewerRelay Relay = new ViewerRelay();
+        internal readonly ViewerRelay Relay;
         readonly List<TcpClient> peers = new List<TcpClient>();
         readonly TcpListener adb;
         readonly int port;
 
-        internal Session(int pid, bool startAdb = true)
+        internal Session(int pid, bool startAdb = true, bool syncClipboard = false)
         {
+            Relay = new ViewerRelay();
+            if (syncClipboard) Relay.StartClipboard();
             try
             {
                 string args = Relay.Arguments;
@@ -154,6 +156,100 @@ internal static class ViewerRelayTests
         AudioFailure(pid, 0, 0, 0);
         AudioFailure(pid, 0, 97, 97, 99, 0, 0, 0, 0);
         Console.WriteLine("PASS loopback video, disabled and active audio, reset between messages and control EOF");
+        ClipboardStream(pid, false);
+        ClipboardStream(pid, true);
+        Console.WriteLine("PASS clipboard relay opt-in, atomic sends, stop/start and explicit viewer shortcuts");
+        KeyboardStream(pid);
+        Console.WriteLine("PASS keyboard UHID lifecycle, paste before backspace and clipboard echo filtering");
+    }
+
+    static void KeyboardStream(int pid)
+    {
+        using (var s = new Session(pid, true, true))
+        {
+            var paste = KeyboardFrames.Paste("中");
+            var backspace = KeyboardFrames.Tap(0x2a);
+            var video = s.Viewer();
+            Send(s.Phone(), 0);
+            Expect(video, 0);
+            s.Phone(); // audio
+            var phone = s.Phone();
+            s.Viewer(); // audio
+            var viewer = s.Viewer();
+            Check(SpinWait.SpinUntil(() => s.Relay.Connected, TimeoutMs), "keyboard handshake timeout");
+            Check(!s.Relay.SendKeyboard(paste), "keyboard accepted before create");
+
+            // Create a different device and leave the keyboard descriptor incomplete.
+            Send(viewer, 12,0,2,0,0,0,0,0,0,1,5, 12,0,1,0,0,0,0,0,0,2,5);
+            Expect(phone, 12,0,2,0,0,0,0,0,0,1,5);
+            Check(!s.Relay.SendKeyboard(backspace), "other or incomplete UHID enabled typing");
+            Send(viewer, 1);
+            Expect(phone, 12,0,1,0,0,0,0,0,0,2,5,1);
+            // The write can reach the socket just before the ready flag changes.
+            Check(SpinWait.SpinUntil(() => s.Relay.SendKeyboard(paste), TimeoutMs), "keyboard never ready");
+            Check(s.Relay.SendKeyboard(backspace), "backspace not queued");
+            Expect(phone, paste);
+            Expect(phone, backspace);
+
+            Check(s.Relay.IsTypingEcho("中") && !s.Relay.IsTypingEcho("A"), "incorrect typing echo filter");
+            Send(phone, 1,0,0,0,0,0,0,0,7);
+            Expect(viewer, 1,0,0,0,0,0,0,0,7);
+            Send(viewer, 14,0,1);
+            Expect(phone, 14,0,1);
+            // RESET shares the writer lock, so the destroy has been committed.
+            Check(s.Relay.RequestReset(), "post-destroy write barrier");
+            Expect(phone, 17);
+            Check(!s.Relay.SendKeyboard(backspace), "typing after keyboard destroy");
+        }
+    }
+
+    static void ClipboardStream(int pid, bool enabled)
+    {
+        using (var s = new Session(pid, true, enabled))
+        {
+            var frame = ClipboardFrames.Encode("电脑\n文本");
+            Check(frame != null && !s.Relay.SendClipboard(frame), "clipboard before handshake");
+            var video = s.Viewer();
+            Send(s.Phone(), 0);
+            Expect(video, 0);
+            s.Phone(); // audio
+            var phone = s.Phone();
+            s.Viewer(); // audio
+            var viewer = s.Viewer();
+            Check(SpinWait.SpinUntil(() => s.Relay.Connected, TimeoutMs), "clipboard handshake timeout");
+
+            if (!enabled)
+            {
+                Check(!s.Relay.SendClipboard(frame), "automatic send while disabled");
+                // Preserve native replies to explicit scrcpy copy shortcuts.
+                Send(phone, 0, 0, 0, 0, 1, 65);
+                Expect(viewer, 0, 0, 0, 0, 1, 65);
+                s.Relay.StartClipboard();
+            }
+
+            // Main control is independent of the optional clipboard listener.
+            Send(phone, 2, 0, 9, 0, 3, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 8);
+            Expect(viewer, 2, 0, 9, 0, 3, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 8);
+
+            // An incomplete viewer command must stay buffered while a whole
+            // SET_CLIPBOARD goes through the same control socket.
+            Send(viewer, 5, 1, 0, 0, 0, 3, 65);
+            Expect(phone, 5);
+            Check(s.Relay.SendClipboard(frame), "clipboard not queued");
+            Expect(phone, frame);
+            Send(viewer, 66, 67, 11);
+            Expect(phone, 1, 0, 0, 0, 3, 65, 66, 67, 11);
+
+            s.Relay.StopClipboard();
+            Check(!s.Relay.SendClipboard(frame), "automatic send after stop");
+            Check(s.Relay.IsTypingEcho("电脑\n文本"), "PC write must not echo through the second connection");
+            Send(phone, 0, 0, 0, 0, 1, 67, 1, 0, 0, 0, 0, 0, 0, 0, 9);
+            Expect(viewer, 0, 0, 0, 0, 1, 67, 1, 0, 0, 0, 0, 0, 0, 0, 9);
+            s.Relay.StartClipboard();
+            Check(s.Relay.SendClipboard(frame), "automatic send after re-enabling");
+            Expect(phone, frame);
+            Check(s.Relay.Connected, "channel was restarted");
+        }
     }
 
     static void AudioFailure(int pid, params byte[] data)

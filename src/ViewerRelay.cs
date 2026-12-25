@@ -9,9 +9,9 @@ using System.Runtime.InteropServices;
 using System.Threading;
 
 // A per-viewer loopback tunnel for the pinned scrcpy 5.1 protocol. Forward
-// video/audio unchanged. Serialize RESET_VIDEO with whole control messages,
+// video/audio unchanged. Serialize resets and clipboard updates with whole messages,
 // without simulating global shortcuts or intercepting desktop input.
-internal sealed class ViewerRelay : IDisposable
+internal sealed partial class ViewerRelay : IDisposable
 {
     readonly TcpListener listener;
     readonly int adbPort;
@@ -20,6 +20,8 @@ internal sealed class ViewerRelay : IDisposable
     readonly Stopwatch clock = Stopwatch.StartNew();
     volatile NetworkStream control;
     volatile bool disposed;
+    volatile bool SyncClipboard;
+    byte[] pendingClipboard;
     int pid;
     long lastMotion = -1;
     internal long LastMotion { get { return Interlocked.Read(ref lastMotion); } }
@@ -148,7 +150,12 @@ internal sealed class ViewerRelay : IDisposable
         StartWorker(delegate { ForwardAudio(audioPhone, audio); });
         // Control EOF ends the session in either direction. On viewer exit
         // the Android controller needs EOF even when all media is idle.
-        StartWorker(delegate { Copy(controlPhone, commands, false); Dispose(); });
+        StartWorker(delegate {
+            // The primary server always has autosync disabled. Preserve
+            // explicit copy shortcuts, keyboard replies and other controls.
+            Copy(controlPhone, commands, false);
+            Dispose();
+        });
         StartWorker(delegate { ForwardControl(commands.GetStream()); Dispose(); });
         Copy(fromPhone, video, true);
     }
@@ -213,12 +220,15 @@ internal sealed class ViewerRelay : IDisposable
             if (count == 0) return;
             used += count;
             int offset = 0;
+            bool? keyboardChange = null;
             while (offset < used)
             {
                 int size = ControlFrames.NextSize(buffer, offset, used - offset);
                 if (size == 0) break;
                 // Basic control mode sends scroll, back and touch moves via scrcpy.
                 byte type = buffer[offset];
+                if ((type == 12 || type == 14) && buffer[offset + 1] == 0 && buffer[offset + 2] == 1)
+                    keyboardChange = type == 12;
                 if (type == 3 || type == 4 || (type == 2 && buffer[offset + 1] == 2)) Motion();
                 offset += size;
             }
@@ -227,10 +237,48 @@ internal sealed class ViewerRelay : IDisposable
             {
                 if (disposed) return;
                 control.Write(buffer, 0, offset);
+                if (keyboardChange.HasValue) keyboardReady = keyboardChange.Value;
             }
             used -= offset;
             if (used > 0) Buffer.BlockCopy(buffer, offset, buffer, 0, used);
         }
+    }
+
+    internal void StartClipboard()
+    {
+        if (!disposed) SyncClipboard = true;
+    }
+
+    internal bool SendClipboard(byte[] frame)
+    {
+        if (!SyncClipboard || !Connected || frame == null) return false;
+        // One waiting sender per session. A newer copy supersedes a pending
+        // one without blocking keyboard input or the UI on a socket write.
+        if (Interlocked.Exchange(ref pendingClipboard, frame) != null) return true;
+        return ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                lock (writeGate)
+                {
+                    var next = Interlocked.Exchange(ref pendingClipboard, null);
+                    if (SyncClipboard && Connected && next != null)
+                    {
+                        // The independent listener can see writes by this server.
+                        RememberPaste(next, 14, next.Length - 14);
+                        control.Write(next, 0, next.Length);
+                    }
+                }
+            }
+            catch (IOException) { Dispose(); }
+            catch (ObjectDisposedException) { }
+        });
+    }
+
+    internal void StopClipboard()
+    {
+        SyncClipboard = false;
+        Interlocked.Exchange(ref pendingClipboard, null);
     }
 
     internal bool RequestReset()
@@ -256,6 +304,8 @@ internal sealed class ViewerRelay : IDisposable
         {
             if (disposed) return;
             disposed = true;
+            StopClipboard();
+            CancelTyping();
             listener.Stop();
             foreach (var client in clients) client.Close();
             clients.Clear();

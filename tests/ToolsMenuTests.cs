@@ -11,6 +11,30 @@ using System.Windows.Threading;
 
 public sealed partial class ScreenLayer
 {
+    sealed class TestListener : IClipboardChannel
+    {
+        internal Action Ready, Failed;
+        internal Action<string> Receive;
+        internal bool Stopped;
+        public void Start(Action ready, Action<string> receive, Action fail)
+        {
+            Ready = ready;
+            Failed = fail;
+            Receive = receive;
+        }
+        public void Dispose() { Stopped = true; }
+    }
+
+    sealed class TestPort : IClipboardPort
+    {
+        internal bool Active;
+        public uint Sequence { get { return 0; } }
+        public bool Start() { Active = true; return true; }
+        public void Stop() { Active = false; }
+        public bool TryRead(uint expected, out string value) { throw new Exception("read at startup"); }
+        public bool TryWrite(uint expected, string value) { throw new Exception("late write"); }
+    }
+
     static void VerifyTool(bool value, string detail)
     {
         if (!value) throw new InvalidOperationException("Tools: " + detail);
@@ -47,7 +71,7 @@ public sealed partial class ScreenLayer
         var version = (TextBlock)toolMenu.Template.FindName("version", toolMenu);
         VerifyTool(version != null && version.Text == "DroidDeck " + Program.VersionLabel &&
             version.ActualHeight > 0 && !bar.IsAncestorOf(version), "visible version in tools only");
-        VerifyTool(Math.Abs(toolMenu.ActualWidth - 268) < 1 && toolMenu.ActualHeight > 270 && toolMenu.ActualHeight < 320 &&
+        VerifyTool(Math.Abs(toolMenu.ActualWidth - 268) < 1 && toolMenu.ActualHeight > 314 && toolMenu.ActualHeight < 364 &&
             gameItem.ActualWidth > 236 && editorItem.ActualHeight >= 40 && recoveryItem.ActualHeight >= 40 &&
             ((TextBlock)recoveryItem.Tag).ActualWidth >= 72, "visible menu layout");
         int width = (int)bar.ActualWidth;
@@ -117,7 +141,8 @@ public sealed partial class ScreenLayer
             header.Measure(new Size(320, Double.PositiveInfinity));
             header.Arrange(new Rect(0, 0, 320, header.DesiredSize.Height));
             var version = (TextBlock)header.Children[0];
-            VerifyTool(Program.VersionLabel == "v" + typeof(Program).Assembly.GetName().Version.ToString(3) &&
+            var build = typeof(Program).Assembly.GetName().Version;
+            VerifyTool(Program.VersionLabel == "v" + (build.Revision == 0 ? build.ToString(3) : build.ToString()) &&
                 version.Text == Program.VersionLabel && version.ActualWidth > 0 && header.ActualHeight < 45 &&
                 connection.Title == ConnectWindow.WindowTitle, "version beside connection title, unchanged window identity");
         }
@@ -146,9 +171,64 @@ public sealed partial class ScreenLayer
                     !args.Contains("--max-fps=60"), "selected stream and original control mode");
                 VerifyTool(multi ? !args.Contains("--mouse-bind") : args.Contains(" --mouse-bind=bsbh:+sbh "),
                     "only basic mode delegates mouse navigation to scrcpy");
+
             }
         }
         finally { Program.Target = savedTarget; }
+        try
+        {
+            Program.Target = "adb-menu-test._adb-tls-connect._tcp";
+            foreach (bool enabled in new[] {false, true})
+            using (var channel = new ViewerRelay())
+            using (var sink = new TouchBridge(delegate(string packet) {}))
+            {
+                var toggle = new ScreenLayer(IntPtr.Zero, enabled ? sink : null, chosen);
+                TestListener listener = null;
+                var port = new TestPort();
+                toggle.openClipboard = serial => listener = new TestListener();
+                toggle.clipboardPort = window => port;
+                Action flush = () => toggle.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
+                Action click = delegate {
+                    toggle.clipboardItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    flush();
+                    VerifyTool(!toggle.closed && toggle.RestartWith == null && toggle.WakePosition == null &&
+                        toggle.relay == channel && toggle.videoSettings == chosen && toggle.inGame == enabled,
+                        "clipboard toggle must preserve session and game mode");
+                };
+                try
+                {
+                    toggle.Monitor(null, null, false, channel, enabled);
+                    toggle.Toggle(enabled, false);
+                    toggle.StartClipboard();
+                    toggle.UpdateButtons();
+                    VerifyTool(toggle.clipboardItem.StaysOpenOnClick && toggle.clipboardItem.IsEnabled &&
+                        toggle.SyncClipboard == enabled && toggle.clipboardStarting == enabled, "clipboard status");
+                    if (!enabled) click();
+                    var stale = listener;
+                    click(); // Disable while the Android helper is still starting.
+                    VerifyTool(stale.Stopped && !toggle.SyncClipboard && !port.Active, "cancel starting listener");
+                    click();
+                    stale.Ready(); stale.Failed(); stale.Receive("ignore"); flush();
+                    VerifyTool(toggle.clipboardStarting && !port.Active && !toggle.clipboardFailed, "stale callbacks");
+                    listener.Ready(); flush();
+                    VerifyTool(port.Active && !toggle.clipboardStarting && toggle.SyncClipboard &&
+                        ((TextBlock)toggle.clipboardItem.Tag).Text.Contains("双向") &&
+                        ClipboardSettings.Load(Program.Root, Program.Target), "live enable and persist");
+                    listener.Receive("pending");
+                    click();
+                    VerifyTool(listener.Stopped && !port.Active && !toggle.SyncClipboard &&
+                        !ClipboardSettings.Load(Program.Root, Program.Target), "live disable and persist");
+                    click(); listener.Failed(); flush();
+                    VerifyTool(!toggle.SyncClipboard && toggle.clipboardFailed && !port.Active, "listener failure isolated");
+                    click(); listener.Ready(); flush();
+                    VerifyTool(port.Active && !toggle.clipboardFailed, "retry without restart");
+                }
+                finally { toggle.Close(); }
+                VerifyTool(listener.Stopped && !port.Active, "stop listener on window close");
+            }
+        }
+        finally { Program.Target = savedTarget; }
+        Console.WriteLine("PASS clipboard toggle preserves viewer, game and video settings across cancellation, retry and reopen");
         using (var sink = new TouchBridge(delegate(string packet) {}))
         {
             var layer = new ScreenLayer(IntPtr.Zero, sink, chosen);
@@ -178,7 +258,11 @@ public sealed partial class ScreenLayer
                     layer.recoveryItem.IsEnabled && AutomationProperties.GetName(layer.recoveryItem) == "恢复画面" &&
                     layer.toolMenu.Items.IndexOf(layer.recoveryItem) == layer.toolMenu.Items.IndexOf(layer.videoItem) + 1 &&
                     layer.transferItem.IsEnabled && ((TextBlock)layer.videoItem.Tag).Text == chosen.Summary,
-                    "five available tools and active settings");
+                    "available tools and active settings");
+                VerifyTool(layer.clipboardItem.IsEnabled && ((TextBlock)layer.clipboardItem.Tag).Text == "已关闭" &&
+                    AutomationProperties.GetName(layer.clipboardItem) == "剪贴板同步" &&
+                    layer.toolMenu.Items.IndexOf(layer.clipboardItem) == layer.toolMenu.Items.IndexOf(layer.transferItem) + 1,
+                    "clipboard opt-in grouped with file transfer");
                 layer.DrawToolsExample();
                 var detail = (TextBlock)layer.recoveryItem.Tag;
                 string idle = detail.Text;
@@ -201,7 +285,7 @@ public sealed partial class ScreenLayer
                 VerifyTool(!layer.CanRestart(), "never discard a key layout draft");
                 layer.UpdateButtons();
                 VerifyTool(!layer.videoItem.IsEnabled && !layer.recoveryItem.IsEnabled && !layer.gameItem.IsEnabled &&
-                    layer.editorItem.IsEnabled && layer.transferItem.IsEnabled, "protect draft keys during editing");
+                    !layer.clipboardItem.IsEnabled && layer.editorItem.IsEnabled && layer.transferItem.IsEnabled, "protect draft keys during editing");
             }
             finally { layer.Close(); }
         }

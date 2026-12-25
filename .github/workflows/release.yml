@@ -15,12 +15,12 @@ concurrency:
 
 jobs:
   release:
-    # Only the v1.1.4 -> v1.1.5 release push may run without a manual dispatch.
+    # Only the v1.1.5 -> v1.1.6 release push may run without a manual dispatch.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.before == 'f2d3cc4df8db415d6a4d328668d1a8fd600c4c03' &&
-        startsWith(github.event.head_commit.message, 'DroidDeck 1.1.5: ')))
+       (github.event.before == 'e995ef1712c52f1254c9884850775d5d0d4ce03f' &&
+        startsWith(github.event.head_commit.message, 'DroidDeck 1.1.6: ')))
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -57,15 +57,13 @@ jobs:
 
           在 Android 11 或更高版本手机上开启「开发者选项 → 无线调试」，用「使用二维码配对设备」扫描电脑二维码。也支持六位配对码和手动连接。
 
-          ### v1.1.5 亮屏自动恢复与稳定性修复
+          ### v1.1.6 键盘输入与双向剪贴板
 
-          - **亮屏自动恢复**　检测到手机主屏从熄灭变为点亮时，立即在原窗口内恢复一次画面。停在锁屏页也生效，随后解锁不会重复触发。保留「工具 → 恢复画面」和卡帧按需恢复。
-          - **画面监测**　修复锁屏状态丢失后恢复功能不可用的问题。一次收到多帧时，避免误判为持续网络抖动。
-          - **键鼠反控**　导航键按顺序处理并丢弃过期操作。无线连接变慢时合并积压的触控移动，保留按下和松开的顺序。
-          - **游戏方案**　当前自定义方案失效时临时使用内置方案，避免旋转屏幕中断投屏，保护原方案和未保存的修改。
-          - **文件互传**　向手机发送失败或取消时，尝试将本次临时文件移进手机系统回收站。无法确认回收时提示路径。
+          - **电脑键盘输入**　多点反控模式下，退出游戏模式后点击手机输入框，即可用电脑键盘输入中英文、退格和回车。支持 Ctrl+V 或 Shift+Insert 粘贴纯文本，无需开启自动同步。
+          - **双向剪贴板**　在「工具 → 剪贴板同步」中随时开关，手机和电脑可共享新复制的文字。切换时投屏保持连接，菜单直接显示同步状态。默认关闭，按已配对的无线设备名连接时会记住选择。
+          - **独立反控窗口**　外部工具可以选择「DroidDeck 反控」来点击、拖动或输入文字。基础鼠标模式仍使用「DroidDeck · 无线反控」。
 
-          如果手机系统不提供亮屏状态，可以手动恢复。连接中断时，先恢复无线调试连接。
+          **隐私提示**　多点反控的文字输入和粘贴会替换手机剪贴板内容，即使关闭同步也一样。请避免用它输入密码。双向同步在最小化时仍然有效，复制敏感内容前请关闭同步。
 
           「工具 → 游戏模式」启用 WASD 移动与空格跳跃。「工具 → 游戏键位」可调整按键、切换或新建方案。多点映射需要手机支持 uinput。
 

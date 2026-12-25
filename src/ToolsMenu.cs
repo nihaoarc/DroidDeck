@@ -15,7 +15,7 @@ public sealed partial class ScreenLayer
     readonly ContextMenu toolMenu = new ContextMenu();
     readonly TextBlock toolLabel = View.Label("工具", 13, "#F3F5FA", true);
     Button toolsButton;
-    MenuItem gameItem, editorItem, videoItem, recoveryItem, transferItem;
+    MenuItem gameItem, editorItem, videoItem, recoveryItem, transferItem, clipboardItem;
     string recoveryStatus;
     Window toolDialog;
     internal VideoSettings RestartWith { get; private set; }
@@ -121,6 +121,8 @@ public sealed partial class ScreenLayer
         recoveryItem = AddTool("恢复画面", "M21,4V10H15 M21,10A9,9 0 1 0 20,16", RecoverVideo);
         recoveryItem.StaysOpenOnClick = true;
         transferItem = AddTool("文件互传", "M3,7H21L16,2 M21,17H3L8,22", OpenTransfer);
+        clipboardItem = AddTool("剪贴板同步", "M8,4H6Q4,4 4,6V20Q4,22 6,22H18Q20,22 20,20V6Q20,4 18,4H16 M8,2H16V6H8Z M8,11H16 M8,16H14", ToggleClipboard);
+        clipboardItem.StaysOpenOnClick = true;
         toolMenu.Items.Add(new Separator { Margin = new Thickness(10, 3, 10, 3), Height = 1,
             Template = (ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Separator'><Border Background='#424650'/></ControlTemplate>") });
         gameItem = AddTool("游戏模式", "M7,5H17Q21,5 22,12L23,18Q22,23 16,17H8Q2,23 1,18L2,12Q3,5 7,5Z M5,11H10 M7.5,8.5V13.5 M16,12H16.5 M18.5,10H19",
@@ -160,13 +162,17 @@ public sealed partial class ScreenLayer
         FitToolsLabel();
         toolsButton.Background = inGame ? View.Ink("#096BCD") :
             toolMenu.IsOpen ? View.Ink("#343944") : Brushes.Transparent;
-        toolsButton.ToolTip = inGame ? "工具  ·  按 Esc 退出游戏模式" : "工具  ·  画质与帧率、恢复画面、文件互传、游戏与键位";
+        toolsButton.ToolTip = inGame ? "工具  ·  按 Esc 退出游戏模式" : "工具  ·  画面、文件互传、剪贴板同步、游戏与键位";
         AutomationProperties.SetName(toolsButton, inGame ? "工具，游戏模式已开启" : "工具");
         SetDetail(videoItem, videoSettings.Summary, editing ? finish : videoSettings.Details, !editing);
         bool hasStatus = !String.IsNullOrWhiteSpace(recoveryStatus);
         SetDetail(recoveryItem, hasStatus ? recoveryStatus : "卡顿时使用",
             editing ? finish : hasStatus ? recoveryStatus : "画面卡住或掉帧时，尝试恢复投屏画面。", !editing);
         SetDetail(transferItem, "发送与接收", "在电脑和手机之间传送文件", true);
+        string scope = PhoneLink.IsMdnsId(Program.Target) ? "仅为这台手机记住选择。" : "仅本次连接有效。";
+        SetDetail(clipboardItem, clipboardFailed ? "点击重试" : clipboardStarting ? "开启中…" : SyncClipboard ? "双向  ✓" : "已关闭",
+            editing ? finish : (clipboardFailed ? "未能开启同步，点击重试。" : SyncClipboard ? "点击关闭。" : "点击开启。") +
+            "电脑和手机自动同步新复制的文字，可能包含密码或验证码。" + scope, !editing);
         SetDetail(gameItem, basic ? "不可用" : inGame ? "已开启  ✓" : "已关闭",
             basic ? noTouch : editing ? finish : inGame ? "退出游戏模式 (Esc)" : "启用游戏键位", !basic && !editing);
         SetDetail(editorItem, basic ? "不可用" : GameProfiles.CurrentName,

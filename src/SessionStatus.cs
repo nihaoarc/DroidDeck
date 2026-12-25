@@ -35,11 +35,12 @@ public sealed partial class ScreenLayer
         AutomationProperties.SetHelpText(toolMenu, summary);
     }
 
-    internal void Monitor(StreamStats stats, PhoneProbe phone, bool maximized, ViewerRelay viewer)
+    internal void Monitor(StreamStats stats, PhoneProbe phone, bool maximized, ViewerRelay viewer, bool syncClipboard)
     {
         stream = stats;
         probe = phone;
         relay = viewer;
+        SyncClipboard = viewer != null && syncClipboard;
         maximizeOnActivate = maximized;
     }
 

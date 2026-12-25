@@ -20,7 +20,7 @@ using System.Windows.Controls.Primitives;
 
 [assembly:AssemblyTitle("DroidDeck")]
 [assembly:AssemblyProduct("DroidDeck")]
-[assembly:AssemblyVersion("1.1.5.0")]
+[assembly:AssemblyVersion("1.1.6.0")]
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int left,top,right,bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
@@ -59,7 +59,8 @@ static class Native {
 
 static class Program
 {
-    internal static readonly string VersionLabel = "v" + typeof(Program).Assembly.GetName().Version.ToString(3);
+    private static readonly Version BuildVersion = typeof(Program).Assembly.GetName().Version;
+    internal static readonly string VersionLabel = "v" + BuildVersion.ToString(BuildVersion.Revision > 0 ? 4 : 3);
     public static string Root { get; internal set; }
     public static string Bin { get { return Path.Combine(Root, Portable.RuntimeName); } }
     public const string Title = "DroidDeck · 无线反控";
@@ -109,7 +110,8 @@ static class Program
         // Basic mode sends right, middle, X1 and X2 to scrcpy. Keep Shift+right passthrough.
         string controls = multi ? " --mouse=disabled --keyboard=uhid" : " --mouse-bind=bsbh:+sbh";
         si.Arguments = "-s " + Target + controls +
-            " " + settings.Arguments + " --print-fps --no-clipboard-autosync --window-title=\"" + Title + "\"";
+            " " + settings.Arguments + " --print-fps --no-clipboard-autosync" +
+            " --window-title=\"" + Title + "\"";
         if (restore != null) restore.Apply(si);
         else si.Arguments += (land ? " --window-width=" : " --window-height=") + length;
         return si;
@@ -138,7 +140,8 @@ static class Program
         {
             bool multi = bridge.WaitUntilReady(), resumeGame = false;
             probe.Start(multi);
-            // Only a change of quality or frame limit needs a new viewer.
+            // Keep the user's choice across a deliberate video quality change.
+            bool syncClipboard = ClipboardSettings.Load(Root, Target);
             var settings = VideoSettings.Load(Root);
             WakeWindow restore = null;
             var stats = new StreamStats();
@@ -159,7 +162,7 @@ static class Program
                     return "暂时无法打开手机画面。请检查无线调试，或调低画质和帧率后重试。";
                 }
                 var overlay = new ScreenLayer(handle, multi ? bridge : null, settings);
-                overlay.Monitor(stats, probe, restore != null && restore.Maximized, relay);
+                overlay.Monitor(stats, probe, restore != null && restore.Maximized, relay, syncClipboard);
                 var frame = new DispatcherFrame();
                 overlay.Closed += delegate { frame.Continue = false; };
                 try
@@ -186,6 +189,7 @@ static class Program
                 if (overlay.RestartWith == null) return "";
                 p.WaitForExit(); // Drain this viewer's async texture messages before the next one.
                 settings = overlay.RestartWith;
+                syncClipboard = overlay.SyncClipboard;
                 resumeGame = overlay.ResumeGame;
                 restore = overlay.WakePosition;
                 stats = new StreamStats();

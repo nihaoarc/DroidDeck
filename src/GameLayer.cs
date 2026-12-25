@@ -4,7 +4,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Interop;
 using System.Windows.Shapes;
 
 public sealed partial class ScreenLayer {
@@ -21,11 +20,9 @@ public sealed partial class ScreenLayer {
     int Angle {get{return DeviceScreen.ResolveRotation(Program.Rotation,Program.Video);}}
     bool Landscape {get{return DeviceScreen.Landscape(Angle);}}
     bool Playing {get{return touch!=null&&inGame&&editor==null&&toolDialog==null&&!toolMenu.IsOpen;}}
-    internal static readonly string WindowName="DroidDeck 导航";
     void SetupGame(UniformGrid strip){
         Focusable=true;
         InputMethod.SetIsInputMethodEnabled(this,false);
-        Title=WindowName;
         layoutArea.Child=marks;
         root.Children.Insert(1,layoutArea);
         layoutArea.MouseLeftButtonDown+=StartDrag;
@@ -47,6 +44,7 @@ public sealed partial class ScreenLayer {
         };
     }
     void DispatchKey(KeyEventArgs e,bool pressed){
+        if(!inGame&&pressed){TypingKey(e);return;}
         if(!Playing||closed||gameKeys==null)return;
         if(pressed&&e.Key==Key.Escape){
             e.Handled=true;
@@ -63,6 +61,7 @@ public sealed partial class ScreenLayer {
         gameKeys.Apply(vk,pressed);
     }
     void CancelInput(){
+        ResetTyping();
         if(touch!=null)touch.ReleaseAll();
         if(gameKeys!=null)gameKeys.Cancel();
         EndTouch();
@@ -81,12 +80,9 @@ public sealed partial class ScreenLayer {
         DrawMap();
     }
     void SetFocusMode(bool enabled,bool focus=true){
-        if(hwnd==IntPtr.Zero||closed)return;
-        int flags=Native.GetWindowLong(hwnd,-20);
-        Native.SetWindowLong(hwnd,-20,enabled?(flags&~0x08000000):(flags|0x08000000));
-        if(!focus)return;
+        if(hwnd==IntPtr.Zero||closed||!focus)return;
         if(enabled)FocusGame();
-        else if(owner!=IntPtr.Zero)Native.SetForegroundWindow(owner);
+        else FocusOwner();
     }
     void FocusGame(){
         if(closed||!Playing||!IsVisible)return;
@@ -94,7 +90,7 @@ public sealed partial class ScreenLayer {
             Native.SetForegroundWindow(hwnd);
             Activate();
         }
-        if(!IsKeyboardFocusWithin)Keyboard.Focus(this);
+        if(!IsKeyboardFocused)Keyboard.Focus(this);
     }
     void Toggle(bool enable,bool focus=true){
         if(touch==null||editor!=null||closed)return;
@@ -108,8 +104,10 @@ public sealed partial class ScreenLayer {
         if(Playing){
             IntPtr focus=Native.GetForegroundWindow();
             if(focus==owner&&owner!=IntPtr.Zero)FocusGame();
-            else if(focus==hwnd){if(!IsKeyboardFocusWithin)Keyboard.Focus(this);}else if(gameKeys!=null)gameKeys.Cancel();
+            else if(focus==hwnd){if(!IsKeyboardFocused)Keyboard.Focus(this);}else if(gameKeys!=null)gameKeys.Cancel();
         }
+        else if(inputClient!=null&&IsActive&&!inputClient.IsKeyboardFocused&&
+                Native.GetForegroundWindow()==hwnd&&AcceptsTyping)Keyboard.Focus(inputClient);
     }
     void OpenEditor(){
         if(touch==null)return;
@@ -131,7 +129,7 @@ public sealed partial class ScreenLayer {
         ed.Left=Math.Max(area.Left+4,left)/dpi;
         ed.MaxHeight=Math.Min(740,Math.Max(1,area.Height/dpi-18));
         ed.Top=Math.Max(area.Top/dpi+9,Math.Min(y0/dpi,area.Bottom/dpi-ed.MaxHeight-9));
-        new WindowInteropHelper(ed).Owner=owner;
+        ed.Owner=this;
         ed.Closed+=delegate{
             editor=null;ed.RenderMap=null;
             if(closed)return;

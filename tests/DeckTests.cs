@@ -95,6 +95,11 @@ internal static class DeckTests
             TouchReadyTests.Run();
             StreamStatsTests.Run();
             ControlFramesTests.Run();
+            KeyboardFramesTests.Run();
+            Console.WriteLine("PASS keyboard UHID states, editing keys, ASCII, Unicode and Ctrl+V");
+            ClipboardFramesTests.Run();
+            ClipboardSyncTests.Run();
+            ClipboardChannelTests.Run();
             VideoTimingTests.Run();
             ViewerRelayTests.Run();
             VideoRecoveryTests.Run();
