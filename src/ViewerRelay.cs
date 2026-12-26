@@ -21,8 +21,11 @@ internal sealed partial class ViewerRelay : IDisposable
     volatile NetworkStream control;
     volatile bool disposed;
     volatile bool SyncClipboard;
+    readonly object clipboardGate = new object();
+    internal Func<WaitCallback, bool> QueueWork = ThreadPool.QueueUserWorkItem;
     byte[] pendingClipboard;
-    int pid;
+    int pid, adbPid;
+    internal volatile bool ForwardRejected;
     long lastMotion = -1;
     internal long LastMotion { get { return Interlocked.Read(ref lastMotion); } }
     internal void Motion() { Interlocked.Exchange(ref lastMotion, Now); }
@@ -38,8 +41,10 @@ internal sealed partial class ViewerRelay : IDisposable
         return server;
     }
 
-    internal ViewerRelay()
+    readonly bool bufferedVideo;
+    internal ViewerRelay(bool bufferedVideo = false)
     {
+        this.bufferedVideo = bufferedVideo;
         listener = Listen();
         try
         {
@@ -54,23 +59,33 @@ internal sealed partial class ViewerRelay : IDisposable
         catch { listener.Stop(); throw; }
     }
 
-    internal void Start(int viewerPid)
+    internal void Start(int viewerPid, int forwardPid)
     {
         pid = viewerPid;
+        adbPid = forwardPid;
         StartWorker(Connect);
     }
 
     void StartWorker(Action action)
     {
-        new Thread(delegate()
+        new Thread(() => RunWorker(action)) { Name = "DroidDeck viewer channel", IsBackground = true }.Start();
+    }
+
+    // Contain failures at both thread entry points, after the writer locks
+    // have unwound. A failed control write may have sent a partial frame.
+    bool QueueWriter(Action action)
+    {
+        return QueueWork(delegate { RunWorker(action); });
+    }
+
+    void RunWorker(Action action)
+    {
+        try { action(); }
+        catch (Exception ex)
         {
-            try { action(); }
-            catch (Exception ex)
-            {
-                if (!disposed) Trace.WriteLine("Viewer relay: " + ex.GetType().Name);
-                Dispose();
-            }
-        }) { Name = "DroidDeck viewer channel", IsBackground = true }.Start();
+            if (!disposed) Trace.WriteLine("Viewer relay: " + ex.GetType().Name);
+            Dispose();
+        }
     }
 
     TcpClient Track(TcpClient client)
@@ -88,7 +103,22 @@ internal sealed partial class ViewerRelay : IDisposable
     TcpClient OpenForward()
     {
         var client = Track(new TcpClient(AddressFamily.InterNetwork));
-        try { client.Connect(IPAddress.Loopback, adbPort); }
+        try
+        {
+            client.Connect(IPAddress.Loopback, adbPort);
+            // The reservation has to be released for adb forward. Check the
+            // actual connected peer on all three channels before any I/O.
+            var local = (IPEndPoint)client.Client.LocalEndPoint;
+            int owner = TcpOwner(adbPort, local.Port);
+            // adb can accept then immediately close while Android starts.
+            // An absent connection must not be mistaken for a port takeover.
+            if (owner == 0) throw new IOException("ADB forward not established.");
+            if (owner != adbPid || adbPid <= 0)
+            {
+                ForwardRejected = true;
+                throw new InvalidOperationException("Unexpected adb forward owner.");
+            }
+        }
         catch { Drop(client); throw; }
         return client;
     }
@@ -201,7 +231,7 @@ internal sealed partial class ViewerRelay : IDisposable
             if (video)
             {
                 Video.Feed(block, count, Now);
-                int delay = Video.DelayMs;
+                int delay = bufferedVideo ? 0 : Video.DelayMs;
                 if (delay > 0) source.Client.Poll(delay * 1000, SelectMode.SelectRead);
             }
             output.Write(block, 0, count);
@@ -251,50 +281,57 @@ internal sealed partial class ViewerRelay : IDisposable
 
     internal bool SendClipboard(byte[] frame)
     {
-        if (!SyncClipboard || !Connected || frame == null) return false;
         // One waiting sender per session. A newer copy supersedes a pending
         // one without blocking keyboard input or the UI on a socket write.
-        if (Interlocked.Exchange(ref pendingClipboard, frame) != null) return true;
-        return ThreadPool.QueueUserWorkItem(delegate
+        lock (clipboardGate)
         {
-            try
+            if (!SyncClipboard || !Connected || frame == null) return false;
+            bool scheduled = pendingClipboard != null;
+            pendingClipboard = frame;
+            if (scheduled) return true;
+            if (QueueWriter(WriteClipboard)) return true;
+            pendingClipboard = null;
+            return false;
+        }
+    }
+
+    void WriteClipboard()
+    {
+        lock (writeGate)
+        {
+            byte[] next;
+            lock (clipboardGate)
             {
-                lock (writeGate)
-                {
-                    var next = Interlocked.Exchange(ref pendingClipboard, null);
-                    if (SyncClipboard && Connected && next != null)
-                    {
-                        // The independent listener can see writes by this server.
-                        RememberPaste(next, 14, next.Length - 14);
-                        control.Write(next, 0, next.Length);
-                    }
-                }
+                next = pendingClipboard;
+                pendingClipboard = null;
             }
-            catch (IOException) { Dispose(); }
-            catch (ObjectDisposedException) { }
-        });
+            if (SyncClipboard && Connected && next != null)
+            {
+                // The independent listener can see writes by this server.
+                RememberPaste(next, 14, next.Length - 14);
+                control.Write(next, 0, next.Length);
+            }
+        }
     }
 
     internal void StopClipboard()
     {
-        SyncClipboard = false;
-        Interlocked.Exchange(ref pendingClipboard, null);
+        lock (clipboardGate)
+        {
+            SyncClipboard = false;
+            pendingClipboard = null;
+        }
     }
 
     internal bool RequestReset()
     {
         if (!Connected) return false;
-        return ThreadPool.QueueUserWorkItem(delegate
+        return QueueWriter(delegate
         {
-            try
+            lock (writeGate)
             {
-                lock (writeGate)
-                {
-                    if (Connected) control.WriteByte(ControlFrames.ResetVideo);
-                }
+                if (Connected) control.WriteByte(ControlFrames.ResetVideo);
             }
-            catch (IOException) { Dispose(); }
-            catch (ObjectDisposedException) { }
         });
     }
 
@@ -320,7 +357,7 @@ internal sealed partial class ViewerRelay : IDisposable
 
     internal static bool IsViewerSocket(Socket accepted, int expectedPid)
     {
-        if (accepted == null) return false;
+        if (accepted == null || expectedPid <= 0) return false;
         IPEndPoint peer, local;
         try
         {
@@ -332,6 +369,27 @@ internal sealed partial class ViewerRelay : IDisposable
         catch (SocketException) { return false; }
         catch (ObjectDisposedException) { return false; }
         if (!IPAddress.Loopback.Equals(peer.Address) || !IPAddress.Loopback.Equals(local.Address)) return false;
+        return TcpOwner(peer.Port, local.Port) == expectedPid;
+    }
+
+    internal static int AdbServerPid()
+    {
+        int owner = TcpOwner(5037, 0);
+        if (owner <= 0) return 0;
+        try
+        {
+            using (var server = Process.GetProcessById(owner))
+                return String.Equals(server.ProcessName, "adb", StringComparison.OrdinalIgnoreCase) ? owner : 0;
+        }
+        catch (ArgumentException) { return 0; }
+        catch (InvalidOperationException) { return 0; }
+        catch (System.ComponentModel.Win32Exception) { return 0; }
+    }
+
+    // A zero remote port denotes the loopback ADB server listener (LISTEN).
+    // Connected peers must match the entire reversed tuple (ESTABLISHED).
+    static int TcpOwner(int localPort, int remotePort)
+    {
         int size = 0;
         GetExtendedTcpTable(IntPtr.Zero, ref size, false, 2, 5, 0);
         for (int attempt = 0; attempt < 3 && size >= 4; attempt++)
@@ -341,21 +399,22 @@ internal sealed partial class ViewerRelay : IDisposable
             {
                 uint result = GetExtendedTcpTable(data, ref size, false, 2, 5, 0);
                 if (result == 122) continue; // Table grew between calls.
-                if (result != 0) return false;
+                if (result != 0) return 0;
                 int rows = Marshal.ReadInt32(data);
                 for (int i = 0; i < rows; i++)
                 {
                     int at = 4 + i * 24;
-                    if (Marshal.ReadInt32(data, at + 20) == expectedPid &&
+                    if (Marshal.ReadInt32(data, at) == (remotePort == 0 ? 2 : 5) &&
                         Marshal.ReadInt32(data, at + 4) == 0x0100007f &&
-                        Marshal.ReadInt32(data, at + 12) == 0x0100007f &&
-                        (ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(data, at + 8)) == peer.Port &&
-                        (ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(data, at + 16)) == local.Port) return true;
+                        (ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(data, at + 8)) == localPort &&
+                        (remotePort == 0 || (Marshal.ReadInt32(data, at + 12) == 0x0100007f &&
+                        (ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(data, at + 16)) == remotePort)))
+                        return Marshal.ReadInt32(data, at + 20);
                 }
-                return false;
+                return 0;
             }
             finally { Marshal.FreeHGlobal(data); }
         }
-        return false;
+        return 0;
     }
 }

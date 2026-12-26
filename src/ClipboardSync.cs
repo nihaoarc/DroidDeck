@@ -100,6 +100,7 @@ internal sealed class ClipboardSync : IDisposable
         expected = sequence;
         pending = text;
         attempts = 0;
+        retry.Interval = TimeSpan.FromMilliseconds(40);
         retry.Start();
     }
 
@@ -119,8 +120,16 @@ internal sealed class ClipboardSync : IDisposable
                 if (done && !String.IsNullOrEmpty(text) && active && sequence == port.Sequence)
                 {
                     var frame = ClipboardFrames.Encode(text.Replace("\r\n", "\n"));
-                    if (frame != null && send(frame))
+                    if (frame != null)
                     {
+                        if (!send(frame))
+                        {
+                            // Keep only the sequence, never stale clipboard text.
+                            // A newer copy or disposal supersedes this retry.
+                            if (active && sequence == expected && pending == null)
+                                retry.Interval = TimeSpan.FromMilliseconds(Math.Min(1000, retry.Interval.TotalMilliseconds * 2));
+                            return;
+                        }
                         sentAt = sequence;
                         using (var hash = SHA256.Create()) sentDigest = hash.ComputeHash(frame);
                     }

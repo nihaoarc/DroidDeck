@@ -25,7 +25,7 @@ internal static class ViewerRelayTests
         readonly TcpListener adb;
         readonly int port;
 
-        internal Session(int pid, bool startAdb = true, bool syncClipboard = false)
+        internal Session(int pid, bool startAdb = true, bool syncClipboard = false, int? forwardPid = null)
         {
             Relay = new ViewerRelay();
             if (syncClipboard) Relay.StartClipboard();
@@ -36,7 +36,7 @@ internal static class ViewerRelayTests
                 port = Int32.Parse(Regex.Match(args, @"--tunnel-port=(\d+)").Groups[1].Value);
                 adb = new TcpListener(IPAddress.Loopback, Int32.Parse(Regex.Match(args, @"--port=(\d+)").Groups[1].Value));
                 if (startAdb) StartAdb();
-                Relay.Start(pid);
+                Relay.Start(pid, forwardPid ?? pid);
             }
             catch { Dispose(); throw; }
         }
@@ -121,6 +121,15 @@ internal static class ViewerRelayTests
             Closed(s.Viewer());
             Check(!s.Pending && !s.Relay.RequestReset(), "wrong PID reached the forward");
         }
+        using (var s = new Session(pid, forwardPid: pid + 1))
+        {
+            var viewer = s.Viewer();
+            var wrong = s.Phone();
+            Closed(viewer);
+            Closed(wrong);
+            Check(s.Relay.ForwardRejected && !s.Relay.Connected, "unverified forward received data");
+        }
+        Console.WriteLine("PASS reject mismatched ADB peer before forwarding any payload");
         using (var s = new Session(pid, false))
         {
             // The upstream port is not listening. Failed Connect() must
@@ -159,6 +168,7 @@ internal static class ViewerRelayTests
         ClipboardStream(pid, false);
         ClipboardStream(pid, true);
         Console.WriteLine("PASS clipboard relay opt-in, atomic sends, stop/start and explicit viewer shortcuts");
+        Console.WriteLine("PASS keyboard and clipboard callback faults close only the affected relay");
         KeyboardStream(pid);
         Console.WriteLine("PASS keyboard UHID lifecycle, paste before backspace and clipboard echo filtering");
     }
@@ -178,7 +188,14 @@ internal static class ViewerRelayTests
             var viewer = s.Viewer();
             Check(SpinWait.SpinUntil(() => s.Relay.Connected, TimeoutMs), "keyboard handshake timeout");
             Check(!s.Relay.SendKeyboard(paste), "keyboard accepted before create");
+            using (var sink = new TouchBridge(delegate(string _) {}))
+            {
+                var layer = new ScreenLayer(IntPtr.Zero, sink);
+                try { layer.CheckInputFailure(s.Relay); }
+                finally { layer.Close(); }
+            }
 
+            Console.WriteLine("PASS keyboard readiness failure shows a non-interactive paste notice without content");
             // Create a different device and leave the keyboard descriptor incomplete.
             Send(viewer, 12,0,2,0,0,0,0,0,0,1,5, 12,0,1,0,0,0,0,0,0,2,5);
             Expect(phone, 12,0,2,0,0,0,0,0,0,1,5);
@@ -186,10 +203,45 @@ internal static class ViewerRelayTests
             Send(viewer, 1);
             Expect(phone, 12,0,1,0,0,0,0,0,0,2,5,1);
             // The write can reach the socket just before the ready flag changes.
+            var originalWork = s.Relay.QueueWork;
+            bool attempted = false;
+            s.Relay.QueueWork = callback => { attempted = true; return false; };
+            Check(SpinWait.SpinUntil(() => !s.Relay.SendKeyboard(paste) && attempted, TimeoutMs),
+                "keyboard worker rejection not reported");
+            WaitCallback pending = null;
+            s.Relay.QueueWork = callback => { pending = callback; return true; };
+            for (int i = 0; i < 256; i++) Check(s.Relay.SendKeyboard(backspace), "queue filled prematurely");
+            Check(!s.Relay.SendKeyboard(paste), "saturated keyboard accepted paste");
+            using (var sink = new TouchBridge(delegate(string _) {}))
+            {
+                var layer = new ScreenLayer(IntPtr.Zero, sink);
+                try { layer.CheckInputFailure(s.Relay); }
+                finally { layer.Close(); }
+            }
+            s.Relay.CancelTyping();
+            pending(null);
+            s.Relay.QueueWork = originalWork;
+            Console.WriteLine("PASS rejected worker and full keyboard queue recover without stale input");
             Check(SpinWait.SpinUntil(() => s.Relay.SendKeyboard(paste), TimeoutMs), "keyboard never ready");
             Check(s.Relay.SendKeyboard(backspace), "backspace not queued");
             Expect(phone, paste);
             Expect(phone, backspace);
+
+            using (var sink = new TouchBridge(delegate(string _) {}))
+            {
+                var layer = new ScreenLayer(IntPtr.Zero, sink);
+                try
+                {
+                    layer.CheckDirectKeys(s.Relay);
+                    Expect(phone, KeyboardFrames.Characters("nihao nihao "));
+                    layer.CheckLockedKey(s.Relay);
+                    Expect(phone, KeyboardFrames.Tap(0x24));
+                    Console.WriteLine("PASS lock screen digits, editing and foreground filtering over simulated UHID");
+                    Check(!phone.Client.Poll(80000, SelectMode.SelectRead), "unexpected extra keyboard data");
+                }
+                finally { layer.Close(); }
+            }
+            Console.WriteLine("PASS focused and directed typing send only UHID keys with clipboard sync enabled");
 
             Check(s.Relay.IsTypingEcho("中") && !s.Relay.IsTypingEcho("A"), "incorrect typing echo filter");
             Send(phone, 1,0,0,0,0,0,0,0,7);
@@ -235,6 +287,10 @@ internal static class ViewerRelayTests
             // SET_CLIPBOARD goes through the same control socket.
             Send(viewer, 5, 1, 0, 0, 0, 3, 65);
             Expect(phone, 5);
+            var queue = s.Relay.QueueWork;
+            s.Relay.QueueWork = callback => false;
+            Check(!s.Relay.SendClipboard(frame) && !s.Relay.SendClipboard(frame), "rejected sender retained pending slot");
+            s.Relay.QueueWork = queue;
             Check(s.Relay.SendClipboard(frame), "clipboard not queued");
             Expect(phone, frame);
             Send(viewer, 66, 67, 11);
@@ -249,6 +305,28 @@ internal static class ViewerRelayTests
             Check(s.Relay.SendClipboard(frame), "automatic send after re-enabling");
             Expect(phone, frame);
             Check(s.Relay.Connected, "channel was restarted");
+
+            // Invoke the actual queued callback synchronously so an escaped
+            // exception fails the test instead of crashing a pool thread.
+            WaitCallback pending = null;
+            s.Relay.QueueWork = callback => { pending = callback; return true; };
+            Check(s.Relay.RequestReset() && pending != null, "reset bypassed writer queue");
+            pending(null);
+            Expect(phone, 17);
+            pending = null;
+            var truncated = new byte[] { 9 }; // Missing paste header triggers an argument error.
+            if (enabled)
+            {
+                byte[] create = { 12,0,1,0,0,0,0,0,0,1,5 };
+                Send(viewer, create);
+                Expect(phone, create);
+                Check(SpinWait.SpinUntil(() => s.Relay.SendKeyboard(truncated), TimeoutMs), "keyboard not queued");
+            }
+            else Check(s.Relay.SendClipboard(truncated), "clipboard not queued");
+            Check(pending != null, "missing writer");
+            pending(null);
+            Check(!s.Relay.Connected && !s.Relay.RequestReset(), "failed writer retained the relay");
+            Closed(phone);
         }
     }
 

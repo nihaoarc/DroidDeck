@@ -30,8 +30,8 @@ public sealed partial class ScreenLayer {
         layoutArea.MouseLeftButtonUp+=FinishDrag;
         layoutArea.LostMouseCapture+=delegate{dragging=-2;};
         SetupTools(strip);
-        PreviewKeyDown+=delegate(object sender,KeyEventArgs e){DispatchKey(e,true);};
-        PreviewKeyUp+=delegate(object sender,KeyEventArgs e){DispatchKey(e,false);};
+        PreviewKeyDown+=delegate(object sender,KeyEventArgs e){DispatchKey(e,true,Keyboard.Modifiers);};
+        PreviewKeyUp+=delegate(object sender,KeyEventArgs e){DispatchKey(e,false,Keyboard.Modifiers);};
         Deactivated+=delegate{CancelInput();};
         // A modal WPF child needs to exit its own dispatcher frame before
         // native teardown of the owner, including a lost touch connection.
@@ -43,9 +43,11 @@ public sealed partial class ScreenLayer {
             CancelInput();
         };
     }
-    void DispatchKey(KeyEventArgs e,bool pressed){
+    void DispatchKey(KeyEventArgs e,bool pressed,ModifierKeys modifiers){
         if(!inGame&&pressed){TypingKey(e);return;}
         if(!Playing||closed||gameKeys==null)return;
+        // Leave system shortcuts alone, but always release held game keys.
+        if(pressed&&(modifiers&(ModifierKeys.Alt|ModifierKeys.Windows|ModifierKeys.Control))!=0)return;
         if(pressed&&e.Key==Key.Escape){
             e.Handled=true;
             if(!e.IsRepeat)Toggle(false);
@@ -53,7 +55,6 @@ public sealed partial class ScreenLayer {
         }
         int vk=GamePad.VK(e);
         if(!GameMap.Allowed(vk))return;
-        if(pressed&&(Keyboard.Modifiers&(ModifierKeys.Alt|ModifierKeys.Windows|ModifierKeys.Control))!=0)return;
         e.Handled=true;
         if(pressed&&e.IsRepeat)return;
         if(pressed&&(Native.GetForegroundWindow()!=hwnd||!IsKeyboardFocusWithin))return;
@@ -106,8 +107,8 @@ public sealed partial class ScreenLayer {
             if(focus==owner&&owner!=IntPtr.Zero)FocusGame();
             else if(focus==hwnd){if(!IsKeyboardFocused)Keyboard.Focus(this);}else if(gameKeys!=null)gameKeys.Cancel();
         }
-        else if(inputClient!=null&&IsActive&&!inputClient.IsKeyboardFocused&&
-                Native.GetForegroundWindow()==hwnd&&AcceptsTyping)Keyboard.Focus(inputClient);
+        else if(inputClient!=null&&IsActive&&Native.GetForegroundWindow()==hwnd&&
+                (wake.Inactive ? !IsKeyboardFocused : !inputClient.IsKeyboardFocused))FocusTyping();
     }
     void OpenEditor(){
         if(touch==null)return;

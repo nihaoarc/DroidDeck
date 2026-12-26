@@ -38,6 +38,45 @@ internal static class KeyboardFrames
         return bytes.ToArray();
     }
 
+    internal static byte[] ShiftTap()
+    {
+        var bytes = new List<byte>(Width * 2);
+        bytes.AddRange(Report(2));
+        bytes.AddRange(Report(0));
+        return bytes.ToArray();
+    }
+
+    // Windows WM_CHAR can also arrive without WM_KEYDOWN. Map US key
+    // legends to HID reports without touching either clipboard.
+    static readonly byte[][] ascii = BuildAscii();
+    static byte[][] BuildAscii()
+    {
+        var keys = new byte[128][];
+        for (int vk = 0; vk < 256; vk++)
+        {
+            if (vk >= 0x60 && vk <= 0x69) continue;
+            for (byte shift = 0; shift <= 1; shift++)
+            {
+                char c = Printable(vk, shift == 1);
+                if (c != 0 && keys[c] == null)
+                    keys[c] = Tap(Usage(vk, false), (byte)(shift * 2));
+            }
+        }
+        return keys;
+    }
+
+    internal static byte[] Characters(string text)
+    {
+        if (String.IsNullOrEmpty(text) || text.Length > ControlFrames.MaxSize / (4 * Width)) return null;
+        var result = new List<byte>();
+        foreach (char c in text)
+        {
+            if (c >= ascii.Length || ascii[c] == null) return null;
+            result.AddRange(ascii[c]);
+        }
+        return result.ToArray();
+    }
+
     internal static byte[] Paste(string text)
     {
         // Keep SET_CLIPBOARD (paste=false) and the physical Ctrl+V together.

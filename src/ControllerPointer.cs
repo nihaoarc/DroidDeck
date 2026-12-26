@@ -74,8 +74,11 @@ public sealed partial class ScreenLayer
         if (message == MouseMoveMessage)
         {
             if (!pressed) { EndTouch(); return true; }
-            if (stamp.ElapsedMilliseconds - lastMove < 7) return true;
-            lastMove = stamp.ElapsedMilliseconds;
+            // Leave room for two pointer samples per video frame. TouchFrames
+            // coalesces consecutive positions if the device falls behind.
+            long now = stamp.ElapsedMilliseconds;
+            if (now - lastMove < videoSettings.MoveIntervalMs) return true;
+            lastMove = now;
             if (relay != null) relay.Motion();
         }
         if (Map(px, py, cw, ch, Program.Video, Program.Rotation, true, out x, out y)) touch.Move(x, y);

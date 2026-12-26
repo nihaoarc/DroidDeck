@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
 
@@ -22,17 +21,14 @@ internal sealed partial class ViewerRelay
         {
             if (!Connected || !keyboardReady || typing.Count >= 256 ||
                 queuedBytes + batch.Length > 2 * ControlFrames.MaxSize) return false;
+            // The worker must first acquire this lock. Reserve it before
+            // accepting the batch so a rejected enqueue leaves no orphan.
+            if (!writingKeys && !QueueWriter(WriteKeyboard)) return false;
+            writingKeys = true;
             typing.Enqueue(batch);
             queuedBytes += batch.Length;
-            if (writingKeys) return true;
-            writingKeys = true;
+            return true;
         }
-        ThreadPool.QueueUserWorkItem(delegate {
-            try { WriteKeyboard(); }
-            catch (IOException) { Dispose(); }
-            catch (ObjectDisposedException) { }
-        });
-        return true;
     }
 
     internal void CancelTyping()

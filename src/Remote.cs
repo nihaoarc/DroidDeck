@@ -20,7 +20,7 @@ using System.Windows.Controls.Primitives;
 
 [assembly:AssemblyTitle("DroidDeck")]
 [assembly:AssemblyProduct("DroidDeck")]
-[assembly:AssemblyVersion("1.1.6.0")]
+[assembly:AssemblyVersion("1.1.6.3")]
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int left,top,right,bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct P { public int x,y; }
@@ -111,6 +111,7 @@ static class Program
         string controls = multi ? " --mouse=disabled --keyboard=uhid" : " --mouse-bind=bsbh:+sbh";
         si.Arguments = "-s " + Target + controls +
             " " + settings.Arguments + " --print-fps --no-clipboard-autosync" +
+            (settings.BufferMs > 0 ? " --video-buffer=" + settings.BufferMs : "") +
             " --window-title=\"" + Title + "\"";
         if (restore != null) restore.Apply(si);
         else si.Arguments += (land ? " --window-width=" : " --window-height=") + length;
@@ -119,13 +120,19 @@ static class Program
 
     private static Process StartPhone(bool multi, VideoSettings settings, StreamStats stats, WakeWindow restore, ViewerRelay relay)
     {
+        int server = ViewerRelay.AdbServerPid();
+        if (server == 0) throw new InvalidOperationException("无法确认本机 ADB 服务，请检查连接后重试。");
         var p = new Process { StartInfo = ViewerStartInfo(multi, settings, restore) };
         p.StartInfo.Arguments += relay.Arguments;
         p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { stats.OnLine(e.Data); };
         p.OutputDataReceived += ReadLog;
         p.ErrorDataReceived += ReadLog;
+        p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+            if (e.Data != null && Regex.IsMatch(e.Data, "cannot (re)?bind|address already in use", RegexOptions.IgnoreCase))
+                relay.ForwardRejected = true;
+        };
         p.Start();
-        relay.Start(p.Id);
+        relay.Start(p.Id, server);
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();
         return p;
@@ -138,31 +145,41 @@ static class Program
         using (var bridge = new TouchBridge(Target))
         using (var probe = new PhoneProbe(Target))
         {
-            bool multi = bridge.WaitUntilReady(), resumeGame = false;
+            bool multi = bridge.WaitUntilReady(), resumeGame = false, desktopIme = false;
             probe.Start(multi);
             // Keep the user's choice across a deliberate video quality change.
             bool syncClipboard = ClipboardSettings.Load(Root, Target);
             var settings = VideoSettings.Load(Root);
             WakeWindow restore = null;
             var stats = new StreamStats();
+            bool retriedForward = false;
             while (true)
-            using (var relay = new ViewerRelay())
+            using (var relay = new ViewerRelay(settings.BufferMs > 0))
             using (var p = StartPhone(multi, settings, stats, restore, relay))
             {
                 IntPtr handle = IntPtr.Zero;
-                for (int i = 0; i < 140 && !p.HasExited; i++)
+                for (int i = 0; i < 140 && !p.HasExited && !relay.ForwardRejected; i++)
                 {
                     Thread.Sleep(95);
                     handle = Native.ViewerWindow(p.Id);
                     if (handle != IntPtr.Zero) break;
                 }
-                if (handle == IntPtr.Zero || p.HasExited)
+                if (handle == IntPtr.Zero || p.HasExited || relay.ForwardRejected)
                 {
                     if (!p.HasExited) StopViewer(p);
+                    p.WaitForExit();
+                    if (relay.ForwardRejected && !retriedForward)
+                    {
+                        retriedForward = true;
+                        stats = new StreamStats();
+                        continue;
+                    }
                     return "暂时无法打开手机画面。请检查无线调试，或调低画质和帧率后重试。";
                 }
+                retriedForward = false;
                 var overlay = new ScreenLayer(handle, multi ? bridge : null, settings);
                 overlay.Monitor(stats, probe, restore != null && restore.Maximized, relay, syncClipboard);
+                overlay.UseDesktopIme(desktopIme);
                 var frame = new DispatcherFrame();
                 overlay.Closed += delegate { frame.Continue = false; };
                 try
@@ -190,6 +207,7 @@ static class Program
                 p.WaitForExit(); // Drain this viewer's async texture messages before the next one.
                 settings = overlay.RestartWith;
                 syncClipboard = overlay.SyncClipboard;
+                desktopIme = overlay.DesktopIme;
                 resumeGame = overlay.ResumeGame;
                 restore = overlay.WakePosition;
                 stats = new StreamStats();

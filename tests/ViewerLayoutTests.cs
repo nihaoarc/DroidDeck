@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Windows;
 using System.Windows.Interop;
+using ModifierKeys = System.Windows.Input.ModifierKeys;
 using System.Windows.Media;
 
 internal static class ViewerLayoutTests
@@ -150,6 +151,12 @@ public sealed partial class ScreenLayer
 {
     internal static void CheckPointerMessages()
     {
+        foreach (int cap in VideoSettings.FrameRates)
+        {
+            int interval = new VideoSettings(2, cap).MoveIntervalMs;
+            if (interval != (cap == 120 ? 4 : cap == 90 ? 5 : 7))
+                throw new Exception("unexpected drag sampling interval");
+        }
         var frames = new System.Collections.Generic.List<string>();
         int video = Program.Video, rotation = Program.Rotation;
         using (var sink = new TouchBridge(frames.Add))
@@ -202,7 +209,8 @@ public sealed partial class ScreenLayer
         if (!multi) return Title == "DroidDeck 导航" &&
             (Native.GetWindowLong(hwnd,-20) & (ToolWindow|NoActivate)) == (ToolWindow|NoActivate);
         if (!inputClient.Focusable || inputClient.IsHitTestVisible ||
-            !System.Windows.Input.InputMethod.GetIsInputMethodEnabled(inputClient)) return false;
+            System.Windows.Input.InputMethod.GetIsInputMethodEnabled(inputClient)) return false;
+        UseDesktopIme(true);
         // Hidden windows never read the real desktop clipboard or accept text.
         readPaste = delegate { throw new Exception("paste while inactive"); };
         if (DirectedTyping(0x302, IntPtr.Zero, IntPtr.Zero)) return false;
@@ -216,6 +224,54 @@ public sealed partial class ScreenLayer
                 (Native.GetWindowLong(hwnd,-20) & (ToolWindow|NoActivate|8)) != 0) return false;
         }
         return true;
+    }
+
+    internal void CheckInputFailure(ViewerRelay viewer)
+    {
+        relay = viewer;
+        SendInput(KeyboardFrames.Paste("private test"), true);
+        if (inputNotice.Visibility != Visibility.Visible || !noticeTimer.IsEnabled ||
+            !inputNotice.Text.Contains("粘贴未发送") || inputNotice.Text.Contains("private test") || inputNotice.IsHitTestVisible)
+            throw new Exception("missing or unsafe keyboard failure notice");
+    }
+
+    internal void CheckDirectKeys(ViewerRelay viewer)
+    {
+        relay = viewer;
+        readPaste = delegate { throw new Exception("clipboard read while typing"); };
+        foreach (bool raw in new[] { false, true })
+            foreach (char vk in "NIHAO ")
+                if (!TypeKey(vk, false, false, false, raw, false) || characters.Length != 0 || textDelay.IsEnabled)
+                    throw new Exception("ordinary key routed to clipboard compatibility path");
+    }
+
+    internal void CheckLockedKey(ViewerRelay viewer)
+    {
+        var lit = new PhoneProbe.Sample(1, 10, true, true, null, null);
+        for (int i = 0; i < 10; i++)
+        {
+            byte usage = (byte)(i == 0 ? 0x27 : 0x1d + i);
+            foreach (int vk in new[] { '0' + i, 0x60 + i })
+            {
+                byte[] frame = LockScreenKey(lit, vk, true, ModifierKeys.None, false);
+                if (frame == null || frame.Length != 26 || frame[7] != usage || frame[20] != 0)
+                    throw new Exception("lock screen digit HID press/release");
+            }
+        }
+        foreach (var sample in new[] { null, new PhoneProbe.Sample(2, 10, false, true, null, null),
+            new PhoneProbe.Sample(3, 10, true, false, null, null), new PhoneProbe.Sample(4, 10, null, true, null, null) })
+            if (LockScreenKey(sample, '7', true, ModifierKeys.None, false) != null)
+                throw new Exception("lock screen requires a lit keyguard");
+        if (LockScreenKey(lit, '7', false, ModifierKeys.None, false) != null ||
+            LockScreenKey(lit, '7', true, ModifierKeys.Shift, false) != null ||
+            LockScreenKey(lit, '7', true, ModifierKeys.None, true) != null ||
+            LockScreenKey(lit, 'V', true, ModifierKeys.Control, false) != null ||
+            LockScreenKey(lit, 'A', true, ModifierKeys.None, false) != null ||
+            LockScreenKey(lit, 8, true, ModifierKeys.None, false)[7] != 0x2a ||
+            LockScreenKey(lit, 13, true, ModifierKeys.None, false)[7] != 0x28)
+            throw new Exception("lock screen filtering");
+        if (!viewer.SendKeyboard(LockScreenKey(lit, '7', true, ModifierKeys.None, false)))
+            throw new Exception("lock screen keyboard queue");
     }
 
     internal bool CheckVideoBounds()

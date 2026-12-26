@@ -15,7 +15,7 @@ public sealed partial class ScreenLayer
     readonly ContextMenu toolMenu = new ContextMenu();
     readonly TextBlock toolLabel = View.Label("工具", 13, "#F3F5FA", true);
     Button toolsButton;
-    MenuItem gameItem, editorItem, videoItem, recoveryItem, transferItem, clipboardItem;
+    MenuItem gameItem, editorItem, videoItem, recoveryItem, transferItem, clipboardItem, typingItem;
     string recoveryStatus;
     Window toolDialog;
     internal VideoSettings RestartWith { get; private set; }
@@ -89,6 +89,17 @@ public sealed partial class ScreenLayer
         toolsButton.Height = 38;
         toolsButton.Margin = new Thickness(5, 0, 0, 0);
         toolsButton.SizeChanged += delegate { FitToolsLabel(); };
+        // WPF dismisses a captured ContextMenu before redispatching the same
+        // mouse-down to the button. Do not reopen on that press's mouse-up.
+        int? dismissal = null;
+        toolMenu.AddHandler(Mouse.PreviewMouseDownOutsideCapturedElementEvent,
+            new MouseButtonEventHandler(delegate(object sender, MouseButtonEventArgs e) {
+                if (e.ChangedButton == MouseButton.Left) dismissal = e.Timestamp;
+            }), true);
+        toolsButton.PreviewMouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
+            if (dismissal == e.Timestamp) { toolMenu.IsOpen = false; e.Handled = true; }
+            dismissal = null;
+        };
         Grid.SetColumn(toolsButton, 1);
         tools.Children.Add(toolsButton);
         bar.Child = tools;
@@ -123,6 +134,9 @@ public sealed partial class ScreenLayer
         transferItem = AddTool("文件互传", "M3,7H21L16,2 M21,17H3L8,22", OpenTransfer);
         clipboardItem = AddTool("剪贴板同步", "M8,4H6Q4,4 4,6V20Q4,22 6,22H18Q20,22 20,20V6Q20,4 18,4H16 M8,2H16V6H8Z M8,11H16 M8,16H14", ToggleClipboard);
         clipboardItem.StaysOpenOnClick = true;
+        typingItem = AddTool("键盘输入", "M3,5H21Q23,5 23,7V17Q23,19 21,19H3Q1,19 1,17V7Q1,5 3,5Z M5,9H6 M9,9H10 M13,9H14 M17,9H18 M5,12H6 M9,12H10 M13,12H14 M17,12H18 M8,15H16",
+            delegate { UseDesktopIme(!DesktopIme); });
+        typingItem.StaysOpenOnClick = true;
         toolMenu.Items.Add(new Separator { Margin = new Thickness(10, 3, 10, 3), Height = 1,
             Template = (ControlTemplate)XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Separator'><Border Background='#424650'/></ControlTemplate>") });
         gameItem = AddTool("游戏模式", "M7,5H17Q21,5 22,12L23,18Q22,23 16,17H8Q2,23 1,18L2,12Q3,5 7,5Z M5,11H10 M7.5,8.5V13.5 M16,12H16.5 M18.5,10H19",
@@ -162,7 +176,7 @@ public sealed partial class ScreenLayer
         FitToolsLabel();
         toolsButton.Background = inGame ? View.Ink("#096BCD") :
             toolMenu.IsOpen ? View.Ink("#343944") : Brushes.Transparent;
-        toolsButton.ToolTip = inGame ? "工具  ·  按 Esc 退出游戏模式" : "工具  ·  画面、文件互传、剪贴板同步、游戏与键位";
+        toolsButton.ToolTip = inGame ? "工具  ·  按 Esc 退出游戏模式" : "工具  ·  画面、文件互传、剪贴板同步、键盘输入、游戏与键位";
         AutomationProperties.SetName(toolsButton, inGame ? "工具，游戏模式已开启" : "工具");
         SetDetail(videoItem, videoSettings.Summary, editing ? finish : videoSettings.Details, !editing);
         bool hasStatus = !String.IsNullOrWhiteSpace(recoveryStatus);
@@ -173,6 +187,11 @@ public sealed partial class ScreenLayer
         SetDetail(clipboardItem, clipboardFailed ? "点击重试" : clipboardStarting ? "开启中…" : SyncClipboard ? "双向  ✓" : "已关闭",
             editing ? finish : (clipboardFailed ? "未能开启同步，点击重试。" : SyncClipboard ? "点击关闭。" : "点击开启。") +
             "电脑和手机自动同步新复制的文字，可能包含密码或验证码。" + scope, !editing);
+        SetDetail(typingItem, basic ? "不可用" : inGame ? "游戏键位" : DesktopIme ? "电脑 · 用剪贴板" : "手机输入法",
+            basic ? noTouch : editing ? finish : inGame ? "退出游戏模式后可切换输入方式。" :
+            DesktopIme ? "电脑选词会覆盖手机剪贴板。点击改用手机输入法。" :
+            "按键直达手机，打字不占用剪贴板。点击切换到电脑选词，会覆盖手机剪贴板。",
+            !basic && !editing && !inGame);
         SetDetail(gameItem, basic ? "不可用" : inGame ? "已开启  ✓" : "已关闭",
             basic ? noTouch : editing ? finish : inGame ? "退出游戏模式 (Esc)" : "启用游戏键位", !basic && !editing);
         SetDetail(editorItem, basic ? "不可用" : GameProfiles.CurrentName,
@@ -181,7 +200,8 @@ public sealed partial class ScreenLayer
 
     void OpenTools()
     {
-        if (closed || toolDialog != null || toolMenu.IsOpen) return;
+        if (closed || toolDialog != null) return;
+        if (toolMenu.IsOpen) { toolMenu.IsOpen = false; return; }
         CancelInput();
         UpdateReadings();
         toolMenu.IsOpen = true;

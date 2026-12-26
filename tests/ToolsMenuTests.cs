@@ -5,6 +5,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -71,7 +72,7 @@ public sealed partial class ScreenLayer
         var version = (TextBlock)toolMenu.Template.FindName("version", toolMenu);
         VerifyTool(version != null && version.Text == "DroidDeck " + Program.VersionLabel &&
             version.ActualHeight > 0 && !bar.IsAncestorOf(version), "visible version in tools only");
-        VerifyTool(Math.Abs(toolMenu.ActualWidth - 268) < 1 && toolMenu.ActualHeight > 314 && toolMenu.ActualHeight < 364 &&
+        VerifyTool(Math.Abs(toolMenu.ActualWidth - 268) < 1 && toolMenu.ActualHeight > 358 && toolMenu.ActualHeight < 408 &&
             gameItem.ActualWidth > 236 && editorItem.ActualHeight >= 40 && recoveryItem.ActualHeight >= 40 &&
             ((TextBlock)recoveryItem.Tag).ActualWidth >= 72, "visible menu layout");
         int width = (int)bar.ActualWidth;
@@ -111,6 +112,30 @@ public sealed partial class ScreenLayer
             if (i < 3) VerifyTool((int)((Button)strip.Children[i]).Tag == action, "same action as toolbar " + buttons[i]);
         }
         Console.WriteLine("PASS mouse X1 back, X2 home, middle recents, right back and left passthrough");
+    }
+
+    void CheckGameShortcuts()
+    {
+        using (var source = new HwndSource(new HwndSourceParameters("Game keys") { WindowStyle = 0 }))
+        {
+            foreach (var modifier in new[] { ModifierKeys.Alt, ModifierKeys.Control, ModifierKeys.Windows,
+                ModifierKeys.Control | ModifierKeys.Shift })
+            {
+                var shortcut = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                DispatchKey(shortcut, true, modifier);
+                VerifyTool(!shortcut.Handled && Playing, "intercepted " + modifier + "+Esc");
+            }
+            var release = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.W)
+                { RoutedEvent = Keyboard.PreviewKeyUpEvent };
+            DispatchKey(release, false, ModifierKeys.Control);
+            VerifyTool(release.Handled, "lost key release with Ctrl held");
+            var escape = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            DispatchKey(escape, true, ModifierKeys.None);
+            VerifyTool(escape.Handled && !Playing, "plain Esc must exit game mode");
+        }
+        Console.WriteLine("PASS game mode preserves system Esc shortcuts, key releases and plain Esc exit");
     }
 
     void CheckWheelScroll()
@@ -163,6 +188,12 @@ public sealed partial class ScreenLayer
         try
         {
             Program.Target = "adb-test-viewer._adb-tls-connect._tcp";
+            foreach (int cap in VideoSettings.FrameRates)
+            {
+                string options = Program.ViewerStartInfo(true, new VideoSettings(2, cap)).Arguments;
+                VerifyTool(cap >= 90 ? options.Contains(" --video-buffer=16 ") : !options.Contains("--video-buffer"),
+                    "timestamp buffer only for high refresh rates");
+            }
             foreach (bool multi in new[] {false, true})
             {
                 string args = Program.ViewerStartInfo(multi, chosen).Arguments;
@@ -263,6 +294,17 @@ public sealed partial class ScreenLayer
                     AutomationProperties.GetName(layer.clipboardItem) == "剪贴板同步" &&
                     layer.toolMenu.Items.IndexOf(layer.clipboardItem) == layer.toolMenu.Items.IndexOf(layer.transferItem) + 1,
                     "clipboard opt-in grouped with file transfer");
+                VerifyTool(layer.typingItem.StaysOpenOnClick && !layer.DesktopIme &&
+                    ((TextBlock)layer.typingItem.Tag).Text == "手机输入法", "phone typing by default");
+                foreach (bool computer in new[] { true, false })
+                {
+                    layer.typingItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    layer.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
+                    VerifyTool(layer.DesktopIme == computer && InputMethod.GetIsInputMethodEnabled(layer.inputClient) == computer &&
+                        !layer.SyncClipboard && layer.RestartWith == null && !layer.closed &&
+                        ((TextBlock)layer.typingItem.Tag).Text.Contains("剪贴板") == computer, "separate typing and sync");
+                }
+                Console.WriteLine("PASS phone keyboard default and optional desktop IME without reconnect or sync change");
                 layer.DrawToolsExample();
                 var detail = (TextBlock)layer.recoveryItem.Tag;
                 string idle = detail.Text;
@@ -277,10 +319,12 @@ public sealed partial class ScreenLayer
                 {
                     layer.gameItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                     layer.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate {}));
-                    VerifyTool(layer.Playing == enable && layer.ResumeGame == enable &&
+                    VerifyTool(layer.Playing == enable && layer.ResumeGame == enable && layer.typingItem.IsEnabled != enable &&
                         AutomationProperties.GetName(layer.toolsButton).Contains("工具"), "toggle game mode");
                     if (enable) layer.CheckWheelScroll();
                 }
+                layer.Toggle(true, false);
+                layer.CheckGameShortcuts();
                 layer.editor = new KeyEditor(GameMap.Load(true), true);
                 VerifyTool(!layer.CanRestart(), "never discard a key layout draft");
                 layer.UpdateButtons();

@@ -24,6 +24,20 @@ internal static class PhoneLinkTests
             "only distinct online wireless devices");
         phones = PhoneLink.Devices(list + ep + " device model:Other");
         Check(phones.Count == 2, "multiple phones");
+        foreach (string rows in new[] {list + ep + " device model:Other", ep + " device model:Other\n" + list})
+        {
+            var aliases = PhoneLink.Devices(rows);
+            var one = PhoneLink.MergeTransports(aliases, key => "sample1234");
+            string message;
+            Check(one.Count == 1 && Program.InitialTarget(one, out message) == id && message == "" &&
+                PhoneLink.MatchDevice(one, "", ep, false) == id, "prefer mDNS and preserve explicit IP match");
+            Check(PhoneLink.MergeTransports(aliases, key => key == ep ? "first" : "second").Count == 2, "different devices");
+            foreach (string bad in new[] {null, "", "unknown", "00000000", "ADB timeout", "error: offline"})
+                Check(PhoneLink.MergeTransports(aliases, key => bad).Count == 2, "unknown identities remain separate");
+        }
+        var ambiguous = PhoneLink.Devices(list + ep + " device\n192.0.2.6:37123 device");
+        Check(PhoneLink.MergeTransports(ambiguous, key => "sample1234").Count == 3, "ambiguous serial");
+        Console.WriteLine("PASS merge IP and mDNS transports only on an unambiguous device serial");
         Check(PhoneLink.IsEndpoint(ep), "IPv4 and port");
         foreach (string invalid in new[] { null, "", "host:80", "192.0.2.5:0", "192.0.2.5:65536",
             "300.0.0.1:111", "127.0.0.1:444", "192.0.2.5:123 -s foo", "192.0.2.5:123\n" })

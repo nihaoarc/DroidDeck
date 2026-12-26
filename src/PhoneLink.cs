@@ -23,6 +23,7 @@ public static class PhoneLink
     internal sealed class Device
     {
         internal string Serial, Label;
+        internal string Endpoint;
         public override string ToString() { return Label; }
     }
 
@@ -119,7 +120,45 @@ public static class PhoneLink
     internal static List<Device> Online()
     {
         // The ADB server discovers and reconnects previously paired phones.
-        return Devices(Adb("devices -l"));
+        return MergeTransports(Devices(Adb("devices -l")),
+            id => Run("-s " + id + " shell getprop ro.serialno", null, 1200));
+    }
+
+    // Resolve only mixed lists. A model, an IP address or an mDNS prefix
+    // alone is not enough evidence for unattended selection. Never persist
+    // identifiers, and keep ambiguous duplicates available for manual choice.
+    internal static List<Device> MergeTransports(List<Device> devices, Func<string, string> identify)
+    {
+        if (!devices.Exists(d => IsEndpoint(d.Serial)) || !devices.Exists(d => IsMdnsId(d.Serial)))
+            return devices;
+        var serials = new string[devices.Count];
+        Parallel.For(0, devices.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => {
+            string value = identify(devices[i].Serial);
+            if (!String.IsNullOrEmpty(value) && Regex.IsMatch(value, @"\A[A-Za-z0-9_.-]{4,64}\z") &&
+                !Regex.IsMatch(value, @"\A(?:unknown|null|none|0+|1234567890(?:abcdef)?|0123456789abcdef)\z",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                serials[i] = value;
+        });
+        var merged = new List<Device>();
+        for (int i = 0; i < devices.Count; i++)
+        {
+            var device = devices[i];
+            int other = -1;
+            if (serials[i] != null)
+                for (int j = 0; j < devices.Count; j++)
+                {
+                    if (i == j || serials[i] != serials[j]) continue;
+                    if (other >= 0) { other = -1; break; }
+                    other = j;
+                }
+            if (other >= 0 && IsEndpoint(device.Serial) != IsEndpoint(devices[other].Serial))
+            {
+                if (IsEndpoint(device.Serial)) continue;
+                device = new Device { Serial = device.Serial, Label = device.Label, Endpoint = devices[other].Serial };
+            }
+            merged.Add(device);
+        }
+        return merged;
     }
 
     public static string Find()
@@ -158,7 +197,8 @@ public static class PhoneLink
         foreach (var device in devices)
         {
             string id = device.Serial;
-            if (!(paired ? id.StartsWith(host, StringComparison.Ordinal) : id == endpoint)
+            string address = device.Endpoint ?? id;
+            if (!(paired ? address.StartsWith(host, StringComparison.Ordinal) : address == endpoint)
                 && !ids.Contains(id.TrimEnd('.'))) continue;
             if (selected != null && selected != id) return null;
             selected = id;
@@ -173,7 +213,8 @@ public static class PhoneLink
         {
             Run("connect " + endpoint, null, 4500);
             var devices = Online();
-            if (devices.Exists(d => d.Serial == endpoint)) return endpoint;
+            var exact = devices.Find(d => d.Serial == endpoint || d.Endpoint == endpoint);
+            if (exact != null) return exact.Serial;
             return MatchDevice(devices, Adb("mdns services"), endpoint, false);
         }
     }

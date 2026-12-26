@@ -33,6 +33,10 @@ internal sealed class VideoSettings
 
     internal int QualityIndex { get; private set; }
     internal int Fps { get; private set; }
+    // At high refresh rates, pace decoded frames by their timestamps instead
+    // of holding arbitrary TCP reads when frames arrive together.
+    internal int BufferMs { get { return Fps >= 90 ? 16 : 0; } }
+    internal int MoveIntervalMs { get { return Math.Min(7, 500 / Fps); } }
     internal string QualityName { get { return Qualities[QualityIndex].Name; } }
     internal string Summary { get { return QualityName + " · " + Fps.ToString(CultureInfo.InvariantCulture) + " FPS"; } }
     internal string Details { get; private set; }

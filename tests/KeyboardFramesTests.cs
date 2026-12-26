@@ -64,6 +64,21 @@ internal static class KeyboardFramesTests
         Check(seen.Count == 95 && KeyboardFrames.Printable('D',false) == 'd' &&
             KeyboardFrames.Printable('7',true) == '&' && KeyboardFrames.Printable(13,false) == 0,
             "all 95 printable directed keys and no Return");
+        foreach (char c in seen)
+        {
+            var sequence = KeyboardFrames.Characters(c.ToString());
+            Check(sequence != null && (sequence.Length == 26 || sequence.Length == 52), "missing printable key");
+            for (int i = 0; i < sequence.Length; i += 13)
+                Check(sequence[i] == 13 && (sequence[i+5] & 1) == 0, "typing must never set clipboard or press Ctrl");
+        }
+        byte[] letters = KeyboardFrames.Characters("nihao ");
+        State(letters, 0, 0, 0x11);
+        State(letters, 26 * 5, 0, 0x2c);
+        State(KeyboardFrames.ShiftTap(), 0, 2);
+        State(KeyboardFrames.ShiftTap(), 13, 0);
+        Check(KeyboardFrames.Characters("a中文") == null && KeyboardFrames.Characters("🙂") == null,
+            "unsupported text must never silently paste");
+        Console.WriteLine("PASS all 95 printable characters are key reports only, no clipboard writes");
         foreach (string value in new[] { "A中文🙂", "a\rb", "a\nb", new string('z', 17) })
             CheckPaste(KeyboardFrames.Paste(value), value);
         CheckPaste(KeyboardFrames.Paste("v"), "v");

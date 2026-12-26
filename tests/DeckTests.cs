@@ -99,6 +99,7 @@ internal static class DeckTests
             Console.WriteLine("PASS keyboard UHID states, editing keys, ASCII, Unicode and Ctrl+V");
             ClipboardFramesTests.Run();
             ClipboardSyncTests.Run();
+            WindowsClipboard.TestWrites();
             ClipboardChannelTests.Run();
             VideoTimingTests.Run();
             ViewerRelayTests.Run();

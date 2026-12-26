@@ -3,10 +3,11 @@ using System.Runtime.InteropServices;
 
 // Access Unicode text directly. Never ask a clipboard owner to deserialize
 // arbitrary objects, and never leave the clipboard open between attempts.
-internal sealed class WindowsClipboard : IClipboardPort
+internal sealed partial class WindowsClipboard : IClipboardPort
 {
     const uint UnicodeText = 13, FileDrop = 15;
     const uint MoveableZeroed = 0x42; // GMEM_MOVEABLE | GMEM_ZEROINIT
+    const int MaxBackupBytes = 1024 * 1024;
     readonly IntPtr window;
     readonly uint exclude = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
     readonly uint history = RegisterClipboardFormat("CanIncludeInClipboardHistory");
@@ -102,13 +103,43 @@ internal sealed class WindowsClipboard : IClipboardPort
         finally { CloseClipboard(); }
     }
 
+    // Keep a short-lived native copy only for Unicode text. Do not enumerate
+    // private formats or deserialize clipboard objects on the UI thread.
+    static IntPtr BackupText(IntPtr source)
+    {
+        if (source == IntPtr.Zero) return IntPtr.Zero;
+        ulong bytes = GlobalSize(source).ToUInt64();
+        if (bytes < 2 || bytes > MaxBackupBytes) return IntPtr.Zero;
+        return OleDuplicateData(source, (ushort)UnicodeText, MoveableZeroed);
+    }
+
+    static bool Transfer(Func<uint, IntPtr, IntPtr> set, uint format, ref IntPtr handle)
+    {
+        if (set(format, handle) == IntPtr.Zero) return false;
+        handle = IntPtr.Zero; // Windows now owns this allocation.
+        return true;
+    }
+
+    static bool PublishText(Func<uint, IntPtr, IntPtr> set, uint exclude,
+        ref IntPtr marker, ref IntPtr payload, ref IntPtr previous)
+    {
+        bool protectedWrite = Transfer(set, exclude, ref marker);
+        if (protectedWrite && Transfer(set, UnicodeText, ref payload)) return true;
+
+        // Roll back before closing the clipboard. The previous text may also
+        // be private, so never restore without the history/cloud exclusion.
+        if (previous != IntPtr.Zero && (protectedWrite || Transfer(set, exclude, ref marker)))
+            Transfer(set, UnicodeText, ref previous);
+        return false;
+    }
+
     public bool TryWrite(uint expected, string text)
     {
         if (!listening || expected != Sequence || String.IsNullOrEmpty(text) ||
             text.Length > ClipboardFrames.MaxTextBytes * 2 || text.IndexOf('\0') >= 0) return true;
         // Prepare both handles before emptying the clipboard. Windows takes
         // ownership only after each successful SetClipboardData call.
-        IntPtr marker = IntPtr.Zero, payload = IntPtr.Zero;
+        IntPtr marker = IntPtr.Zero, payload = IntPtr.Zero, previous = IntPtr.Zero;
         try
         {
             marker = GlobalAlloc(MoveableZeroed, new UIntPtr(4u));
@@ -123,13 +154,16 @@ internal sealed class WindowsClipboard : IClipboardPort
             try
             {
                 if (!listening || expected != Sequence) return true;
+                if (!IsClipboardFormatAvailable(FileDrop) && IsClipboardFormatAvailable(UnicodeText))
+                {
+                    previous = BackupText(GetClipboardData(UnicodeText));
+                    // A delayed renderer may have changed the sequence.
+                    if (!listening || expected != Sequence) return true;
+                    if (previous == IntPtr.Zero) return true;
+                }
+                Func<uint, IntPtr, IntPtr> set = SetClipboardData;
                 if (!EmptyClipboard()) return false;
-                // This format excludes all formats from both history and cloud.
-                if (SetClipboardData(exclude, marker) == IntPtr.Zero) return false;
-                marker = IntPtr.Zero;
-                if (SetClipboardData(UnicodeText, payload) == IntPtr.Zero) return false;
-                payload = IntPtr.Zero;
-                return true;
+                return PublishText(set, exclude, ref marker, ref payload, ref previous);
             }
             finally { CloseClipboard(); }
         }
@@ -137,6 +171,7 @@ internal sealed class WindowsClipboard : IClipboardPort
         {
             if (marker != IntPtr.Zero) GlobalFree(marker);
             if (payload != IntPtr.Zero) GlobalFree(payload);
+            if (previous != IntPtr.Zero) GlobalFree(previous);
         }
     }
 
@@ -151,6 +186,7 @@ internal sealed class WindowsClipboard : IClipboardPort
     [DllImport("user32.dll")] static extern bool CloseClipboard();
     [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
     [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format, IntPtr data);
+    [DllImport("ole32.dll")] static extern IntPtr OleDuplicateData(IntPtr source, ushort format, uint flags);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr handle);
     [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr handle);

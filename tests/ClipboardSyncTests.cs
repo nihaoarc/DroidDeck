@@ -48,8 +48,9 @@ internal static class ClipboardSyncTests
 
         var port = new FakeClipboard();
         var sent = new List<string>();
-        bool connected = true;
+        bool connected = true, reject = false;
         var sync = new ClipboardSync(port, frame => {
+            if (reject) return false;
             sent.Add(Encoding.UTF8.GetString(frame,14,frame.Length-14)); return true;
         }, () => connected);
         try
@@ -75,9 +76,18 @@ internal static class ClipboardSyncTests
             port.Copy(null); sync.LocalChanged(); sync.Pump();
             port.Copy(new string('x', 262131)); sync.LocalChanged(); sync.Pump();
             Check(sent.Count == 3, "no private or oversized text");
+            reject = true;
+            port.Copy("retry"); sync.LocalChanged();
+            for (int i = 0; i < 15; i++) sync.Pump();
+            reject = false; sync.Pump(); sync.Pump();
+            Check(sent.Count == 4 && sent[3] == "retry", "failed send retried exactly once");
+            reject = true; port.Copy("obsolete"); sync.LocalChanged(); sync.Pump();
+            reject = false; port.Copy("replacement"); sync.LocalChanged(); sync.Pump();
+            Check(sent.Count == 5 && sent[4] == "replacement", "stale retry superseded");
+            Console.WriteLine("PASS failed send retained, latest copy supersedes pending retry");
             port.Copy("disconnect"); sync.LocalChanged(); connected = false; sync.Pump();
             sync.PhoneChanged("offline"); Flush(); sync.Pump();
-            Check(sent.Count == 3 && port.Writes == 1, "no transfer when disconnected");
+            Check(sent.Count == 5 && port.Writes == 1, "no transfer when disconnected");
             connected = true; sync.PhoneChanged("pending");
         }
         finally { sync.Dispose(); }
